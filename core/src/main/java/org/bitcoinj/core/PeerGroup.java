@@ -25,6 +25,8 @@ import com.google.common.primitives.*;
 import com.google.common.util.concurrent.*;
 import com.squareup.okhttp.*;
 import com.subgraph.orchid.*;
+
+import dietcoin.DietBlockChain;
 import net.jcip.annotations.*;
 import org.bitcoinj.core.listeners.*;
 import org.bitcoinj.crypto.*;
@@ -438,6 +440,18 @@ public class PeerGroup implements TransactionBroadcaster {
         runningBroadcasts = Collections.synchronizedSet(new HashSet<TransactionBroadcast>());
         bloomFilterMerger = new FilterMerger(DEFAULT_BLOOM_FILTER_FP_RATE);
         vMinRequiredProtocolVersion = params.getProtocolVersionNum(NetworkParameters.ProtocolVersion.BLOOM_FILTER);
+
+        // Dietcoin,
+        if (chain instanceof DietBlockChain) {
+            addBlocksDownloadedEventListener(new BlocksDownloadedEventListener() {
+                @Override
+                public void onBlocksDownloaded(Peer peer, Block block, FilteredBlock filteredBlock, int blocksLeft) {
+                    if (blocksLeft == 0) {
+                        ((DietBlockChain) chain).onChainDownloadComplete(peer);
+                    }
+                }
+            });
+        }
     }
 
     private CountDownLatch executorStartupLatch = new CountDownLatch(1);

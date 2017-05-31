@@ -46,11 +46,13 @@ public class StoredBlock {
     private Block header;
     private BigInteger chainWork;
     private int height;
+    private boolean fullyVerified;
 
     public StoredBlock(Block header, BigInteger chainWork, int height) {
         this.header = header;
         this.chainWork = chainWork;
         this.height = height;
+        this.fullyVerified = false;
     }
 
     /**
@@ -74,6 +76,14 @@ public class StoredBlock {
      */
     public int getHeight() {
         return height;
+    }
+
+    public boolean isFullyVerified() {
+        return fullyVerified;
+    }
+
+    public void setFullyVerified(boolean fullyVerified) {
+        this.fullyVerified = fullyVerified;
     }
 
     /** Returns true if this objects chainWork is higher than the others. */

@@ -31,6 +31,10 @@ import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
+
+import dietcoin.GetUTXOShardsMessage;
+import dietcoin.UTXOShard;
+import dietcoin.UTXOShardsMessage;
 import net.jcip.annotations.GuardedBy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -147,6 +151,7 @@ public class Peer extends PeerSocketHandler {
     private final CopyOnWriteArrayList<GetDataRequest> getDataFutures;
     @GuardedBy("getAddrFutures") private final LinkedList<SettableFuture<AddressMessage>> getAddrFutures;
     @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<UTXOsMessage>> getutxoFutures;
+    @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<UTXOShardsMessage>> getutxoshardsFutures;
 
     // Outstanding pings against this peer and how long the last one took to complete.
     private final ReentrantLock lastPingTimesLock = new ReentrantLock();
@@ -510,11 +515,26 @@ public class Peer extends PeerSocketHandler {
             processVersionAck((VersionAck) m);
         } else if (m instanceof UTXOsMessage) {
             processUTXOMessage((UTXOsMessage) m);
+        } else if (m instanceof UTXOShardsMessage) {
+            processUTXOShardsMessage((UTXOShardsMessage) m);
         } else if (m instanceof RejectMessage) {
             log.error("{} {}: Received {}", this, getPeerVersionMessage().subVer, m);
         } else {
             log.warn("{}: Received unhandled message: {}", this, m);
         }
+    }
+
+    protected void processUTXOShardsMessage(UTXOShardsMessage m) {
+        SettableFuture<UTXOShardsMessage> future = null;
+        lock.lock();
+        try {
+            if (getutxoFutures != null)
+                future = getutxoshardsFutures.pollFirst();
+        } finally {
+            lock.unlock();
+        }
+        if (future != null)
+            future.set(m);
     }
 
     protected void processUTXOMessage(UTXOsMessage m) {
@@ -1816,6 +1836,22 @@ public class Peer extends PeerSocketHandler {
                 getutxoFutures = new LinkedList<SettableFuture<UTXOsMessage>>();
             getutxoFutures.add(future);
             sendMessage(new GetUTXOsMessage(params, outPoints, includeMempool));
+            return future;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    // Specific to Dietcoin
+    public ListenableFuture<UTXOShardsMessage> getUTXOShards(Collection<UTXOShard> shards) {
+        lock.lock();
+        try {
+            SettableFuture<UTXOShardsMessage> future = SettableFuture.create();
+            // Add to the list of in flight requests.
+            if (getutxoshardsFutures == null)
+                getutxoshardsFutures = new LinkedList<SettableFuture<UTXOShardsMessage>>();
+            getutxoshardsFutures.add(future);
+            sendMessage(new GetUTXOShardsMessage(params, shards));
             return future;
         } finally {
             lock.unlock();

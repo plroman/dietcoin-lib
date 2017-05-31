@@ -16,6 +16,8 @@ package org.bitcoinj.core;
 
 import org.slf4j.*;
 
+import dietcoin.UTXOShard;
+
 import static com.google.common.base.Preconditions.*;
 
 // TODO: Finish adding Context c'tors to all the different objects so we can start deprecating the versions that take NetworkParameters.
@@ -47,6 +49,13 @@ public class Context {
     private boolean ensureMinRequiredFee = true;
     private Coin feePerKb = Transaction.DEFAULT_TX_FEE;
 
+    /*
+     * Specific to Dietcoin
+     */
+    public static int DEFAULT_LENGTHBLOCKSTOFULLYVERIFY = 0;
+    public static int DEFAULT_UTXOSHARDKEYLENGTH = 0;
+    private int lengthBlocksToFullyVerify;
+
     /**
      * Creates a new context object. For now, this will be done for you by the framework. Eventually you will be
      * expected to do this yourself in the same manner as fetching a NetworkParameters object (at the start of your app).
@@ -57,6 +66,8 @@ public class Context {
         log.info("Creating bitcoinj {} context.", VersionMessage.BITCOINJ_VERSION);
         this.confidenceTable = new TxConfidenceTable();
         this.params = params;
+        this.lengthBlocksToFullyVerify = DEFAULT_LENGTHBLOCKSTOFULLYVERIFY;
+        setUTXOShardKeyLength(DEFAULT_UTXOSHARDKEYLENGTH);
         lastConstructed = this;
         // We may already have a context in our TLS slot. This can happen a lot during unit tests, so just ignore it.
         slot.set(this);
@@ -75,6 +86,22 @@ public class Context {
         this.eventHorizon = eventHorizon;
         this.feePerKb = feePerKb;
         this.ensureMinRequiredFee = ensureMinRequiredFee;
+    }
+
+    /*
+     * Added for Dietcoin
+     */
+    public Context(NetworkParameters params, int numberBlocksToFullyVerify, int UTXOShardKeyLength) {
+        this(params);
+        this.lengthBlocksToFullyVerify = numberBlocksToFullyVerify;
+        setUTXOShardKeyLength(UTXOShardKeyLength);
+    }
+
+    public Context(NetworkParameters params, int eventHorizon, Coin feePerKb, boolean ensureMinRequiredFee,
+            int numberBlocksToFullyVerify, int UTXOShardKeyLength) {
+        this(params, eventHorizon, feePerKb, ensureMinRequiredFee);
+        this.lengthBlocksToFullyVerify = numberBlocksToFullyVerify;
+        setUTXOShardKeyLength(UTXOShardKeyLength);
     }
 
     private static volatile Context lastConstructed;
@@ -188,5 +215,16 @@ public class Context {
      */
     public boolean isEnsureMinRequiredFee() {
         return ensureMinRequiredFee;
+    }
+
+    /*
+     * Specific for Dietcoin
+     */
+    public int getLengthBlocksToFullyVerify() {
+        return lengthBlocksToFullyVerify;
+    }
+
+    private void setUTXOShardKeyLength(int length) {
+        UTXOShard.setKeyLengthBits(length);
     }
 }
