@@ -65,6 +65,18 @@
   <!-- Common build plugin configuration -->
   <build>
     <plugins>
+	  <!-- <plugin> -->
+	  <!--   <groupId>net.java.incremental-build-plugin</groupId> -->
+      <!--   <artifactId>maven-incremental-build</artifactId> -->
+      <!--   <executions> -->
+      <!--     <execution> -->
+      <!--       <goals> -->
+      <!--         <goal>incremental-build</goal> -->
+      <!--       </goals> -->
+      <!--     </execution> -->
+      <!--   </executions> -->
+	  <!-- </plugin> -->
+
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
@@ -73,6 +85,7 @@
           <target>1.8</target>
           <showDeprecation>true</showDeprecation>
           <showWarnings>true</showWarnings>
+		  <useIncrementalCompilation>false</useIncrementalCompilation>
         </configuration>
       </plugin>
 
@@ -195,7 +208,7 @@
   </properties>
 
   <profiles>
-    <profile>
+      <profile>
       <id>doclint-java8-disable</id>
       <activation>
         <jdk>[1.8,)</jdk>
@@ -261,6 +274,34 @@
               </plugins>
           </build>
       </profile>
-  </profiles>
 
+	  <profile>
+<!-- Created a profile to have a much quicker compilation when developing (no test, no javadoc, no update, no nothing-->
+
+		<!-- mvn install -T2C -\-offline -Dmaven.test.skip=true -Dmaven.javadoc.skip=true -Denforcer.skip=true -Djacoco.skip=true -pl 'core,examples' -->
+		<id>dietcoin</id>
+
+		<activation>
+		  <property>
+			<name>debug</name>
+			<value>!true</value> <!-- Profile activated by default, desactivated whith -Ddebug=true -->
+		  </property>
+		</activation>
+
+		<modules>
+		  <module>core</module>
+		  <module>examples</module>
+		  <!-- <module>!tools</module> -->
+		  <!-- <module>!wallettemplate</module> -->
+		</modules>
+
+		<properties>
+		  <maven.test.skip>true</maven.test.skip>
+		  <maven.javadoc.skip>true</maven.javadoc.skip>
+		  <enforcer.skip>true</enforcer.skip>
+		  <jacoco.skip>true</jacoco.skip>
+		</properties>
+	  </profile>
+
+  </profiles>
 </project>
