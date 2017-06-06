@@ -30,6 +30,7 @@ import java.util.*;
 
 import static org.bitcoinj.core.Coin.*;
 import static org.bitcoinj.core.Sha256Hash.*;
+import static org.bitcoinj.core.Utils.HEX;
 
 /**
  * <p>A block is a group of transactions, and is one of the fundamental data structures of the Bitcoin system.
@@ -96,7 +97,7 @@ public class Block extends Message {
     private long time;
     private long difficultyTarget; // "nBits"
     private long nonce;
-    // TODO: DTC: utxoMerkleRoot
+    @Nullable private Sha256Hash utxoMerkleRoot;
 
     // TODO: Get rid of all the direct accesses to this field. It's a long-since unnecessary holdover from the Dalvik days.
     /** If null, it means this object holds only the headers. */
@@ -123,6 +124,7 @@ public class Block extends Message {
         prevBlockHash = Sha256Hash.ZERO_HASH;
 
         length = HEADER_SIZE;
+        utxoMerkleRoot = null;
     }
 
     /**
@@ -204,6 +206,7 @@ public class Block extends Message {
         this.nonce = nonce;
         this.transactions = new LinkedList<Transaction>();
         this.transactions.addAll(transactions);
+        this.utxoMerkleRoot = null;
     }
 
 
@@ -705,7 +708,7 @@ public class Block extends Message {
         checkSigOps();
         for (Transaction transaction : transactions)
             transaction.verify();
-        }
+    }
 
     /**
      * Verifies both the header and that the transactions hash to the merkle root.
@@ -852,6 +855,36 @@ public class Block extends Message {
     @Nullable
     public List<Transaction> getTransactions() {
         return transactions == null ? null : ImmutableList.copyOf(transactions);
+    }
+
+    // Dietcoin specific
+    public Sha256Hash getUtxoMerkleRoot() {
+        if (utxoMerkleRoot != null) {
+            extractUtxoMerkleRoot();
+        }
+        return utxoMerkleRoot;
+    }
+
+    // The utxo merkle root is placed in an output of the block coinbase: the output's first bytes must be equal
+    // to a predefined bytearray and the following 32 bytes are the root
+    public void extractUtxoMerkleRoot() {
+        if (transactions == null) {
+            return;
+        }
+        for (TransactionOutput output: transactions.get(0).getOutputs()) {
+            // Template mostly taken from BIP141 on seggregated witness
+            // 0x6a       OP_RETURN
+            // 0x00       OP_0
+            // 0x8badfood commitment header
+            // TODO: see what OP_0 exactly does
+            // TODO: add a version number to not pollute the network
+            byte[] template = HEX.decode("0x6a008badfood");
+            byte[] header = Arrays.copyOfRange(output.getScriptPubKey().getProgram(), 0, template.length);
+            if (template.equals(header)) {
+                byte[] hash = Arrays.copyOfRange(output.getScriptPubKey().getProgram(), template.length, template.length+32);
+                utxoMerkleRoot = Sha256Hash.wrapReversed(hash);
+            }
+        }
     }
 
     // ///////////////////////////////////////////////////////////////////////////////////////////////

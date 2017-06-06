@@ -5,6 +5,7 @@ import static com.google.common.base.Preconditions.checkState;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -223,12 +224,24 @@ public class DietBlockChain extends AbstractBlockChain {
     }
 
     private void verifyBlocks(List<Future<Block>> blocks) {
-        for (Future<Block> block : blocks) {
+        for (Future<Block> future : blocks) {
             try {
-                verifyTransactions(block.get());
+                Block block = future.get();
+                // Verify proof of work and block timestamp
+                block.verifyHeader();
+                // Verify the tx merkle root and whether the transactions are well-formed
+                block.verifyTransactions(blockStore.get(block.getHash()).getHeight(), EnumSet.noneOf(Block.VerifyFlag.class));
+                // Take the utxo Merkle Root from the coinbase
+                block.extractUtxoMerkleRoot();
+                // Fully verify transactions (existence of transactions in the UTXO downloaded from others)
+                verifyTransactions(block);
             } catch (InterruptedException e) {
                 throw new RuntimeException(e);
             } catch (ExecutionException e) {
+                throw new RuntimeException(e);
+            } catch (VerificationException e) {
+                throw new RuntimeException(e);
+            } catch (BlockStoreException e) {
                 throw new RuntimeException(e);
             }
         }
@@ -252,7 +265,6 @@ public class DietBlockChain extends AbstractBlockChain {
 
             // Find the needed shards and start downloading them, send a batch with all the requests at once
             Set<UTXOShard> utxoShardsToDownload = new HashSet<>();
-            List<Future<UTXOShard>> utxoShardsDownloading = new LinkedList<>();
             for (Transaction tx : block.getTransactions()) {
                 for (TransactionInput input: tx.getInputs()) {
                     UTXOShard shard = new UTXOShard(UTXOShard.getKeyFor(input.getOutpoint()), block.getHash());
@@ -260,10 +272,11 @@ public class DietBlockChain extends AbstractBlockChain {
                 }
             }
 
-            // Wait for shard downloads to complete,
+            // Wait for shard downloads to complete and verify the utxoMerkleRoot in the message
             Map<BigInteger, UTXOShard> utxoShards = new HashMap<>();
             try {
                 UTXOShardsMessage msg = downloaderPeer.getUTXOShards(utxoShardsToDownload).get();
+                msg.verifyMerkleRoot(block.getUtxoMerkleRoot());
                 for (UTXOShard shard: msg.getShards()) {
                     utxoShards.put(shard.getKey(), shard);
                 }

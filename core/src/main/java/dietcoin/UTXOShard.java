@@ -3,6 +3,8 @@ package dietcoin;
 import java.math.BigInteger;
 import java.util.Map;
 
+import javax.annotation.Nullable;
+
 import org.bitcoinj.core.Sha256Hash;
 import org.bitcoinj.core.Transaction;
 import org.bitcoinj.core.TransactionOutPoint;
@@ -16,16 +18,20 @@ public class UTXOShard {
 
     private BigInteger key;
     private Sha256Hash creationDate;
-    private Map<TransactionOutPoint, UTXO> utxos;
+    @Nullable private Map<TransactionOutPoint, UTXO> utxos;
+    @Nullable private Sha256Hash hash;
 
+    // Used to create a request
     public UTXOShard(BigInteger key, Sha256Hash creationDate) {
-        this(key, creationDate, null);
+        this(key, creationDate, null, null);
     }
 
-    public UTXOShard(BigInteger key, Sha256Hash creationDate, Map<TransactionOutPoint, UTXO> utxos) {
+    // Used when receiving a shard from a peer
+    public UTXOShard(BigInteger key, Sha256Hash creationDate, Map<TransactionOutPoint, UTXO> utxos, Sha256Hash shardHash) {
         this.key = key;
         this.creationDate = creationDate;
         this.utxos = utxos;
+        this.hash = shardHash;
     }
 
     // Two shards are equal if they have the same key and are generated from the same block hash
@@ -47,6 +53,10 @@ public class UTXOShard {
 
     public Map<TransactionOutPoint, UTXO> getUtxos() {
         return utxos;
+    }
+
+    public Sha256Hash getHash() {
+        return hash;
     }
 
     /*
