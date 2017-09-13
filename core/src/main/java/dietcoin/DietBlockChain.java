@@ -76,7 +76,7 @@ public class DietBlockChain extends AbstractBlockChain {
     public DietBlockChain(Context context, List<? extends Wallet> wallets, BlockStore blockStore) throws BlockStoreException {
         super(context, wallets, blockStore);
         this.blockStore = blockStore;
-        this.blocksToDownload = new HashSet<>();
+        this.blocksToDownload = new HashSet<Sha256Hash>();
         this.lengthBlocksToFullyVerify = context.getLengthBlocksToFullyVerify();
     }
 
@@ -204,7 +204,7 @@ public class DietBlockChain extends AbstractBlockChain {
         // TODO: synchronized?
         // Use this peer to download shards later
         this.downloaderPeer = peer;
-        List<Future<Block>> downloadedBlocks = new LinkedList<>();
+        List<Future<Block>> downloadedBlocks = new LinkedList<Future<Block>>();
         StoredBlock sBlock = chainHead;
 
         while (!blocksToDownload.isEmpty() && sBlock.getHeight() > chainHead.getHeight() - lengthBlocksToFullyVerify) {
@@ -264,7 +264,7 @@ public class DietBlockChain extends AbstractBlockChain {
             }
 
             // Find the needed shards and start downloading them, send a batch with all the requests at once
-            Set<UTXOShard> utxoShardsToDownload = new HashSet<>();
+            Set<UTXOShard> utxoShardsToDownload = new HashSet<UTXOShard>();
             for (Transaction tx : block.getTransactions()) {
                 for (TransactionInput input: tx.getInputs()) {
                     UTXOShard shard = new UTXOShard(UTXOShard.getKeyFor(input.getOutpoint()), block.getHash());
@@ -273,7 +273,7 @@ public class DietBlockChain extends AbstractBlockChain {
             }
 
             // Wait for shard downloads to complete and verify the utxoMerkleRoot in the message
-            Map<BigInteger, UTXOShard> utxoShards = new HashMap<>();
+            Map<BigInteger, UTXOShard> utxoShards = new HashMap<BigInteger, UTXOShard>();
             try {
                 UTXOShardsMessage msg = downloaderPeer.getUTXOShards(utxoShardsToDownload).get();
                 msg.verifyMerkleRoot(block.getUtxoMerkleRoot());

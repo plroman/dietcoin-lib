@@ -62,7 +62,7 @@ public class UTXOShardsMessage extends Message {
     }
 
     private List<UTXOShard> factoryListUTXOShard(Collection<UTXOShard> dolly) {
-        return new LinkedList<>(dolly);
+        return new LinkedList<UTXOShard>(dolly);
     }
 
     public List<UTXOShard> getShards() {
@@ -91,7 +91,7 @@ public class UTXOShardsMessage extends Message {
 
                 // TODO: use the current stream instead of creating another one just to compute the hash(UTXOs)
                 ByteArrayOutputStream concatenatedUtxos = new ByteArrayOutputStream();
-                Map<TransactionOutPoint, UTXO> utxos = new HashMap<>();
+                Map<TransactionOutPoint, UTXO> utxos = new HashMap<TransactionOutPoint, UTXO>();
                 for (int j = 0; j < nbUTXOs; j++) {
                     // TODO: move that to UTXO.parse() instead?
                     Sha256Hash blockHash = readHash();
@@ -118,7 +118,7 @@ public class UTXOShardsMessage extends Message {
             // Parse the partial merkle tree, based on PartialMerkleTree.parse()
             int nodeCount = (int) readUint32();
             int nbHashes = (int) readVarInt();
-            List<Sha256Hash> hashes = new ArrayList<>(nbHashes);
+            List<Sha256Hash> hashes = new ArrayList<Sha256Hash>(nbHashes);
             for (int i = 0; i < nbHashes; i++) {
                 hashes.add(readHash());
             }
@@ -134,11 +134,11 @@ public class UTXOShardsMessage extends Message {
     // Compare the merkle root from the message with the one given in argument
     public void verifyMerkleRoot(Sha256Hash utxoMerkleRootFromBlock) throws VerificationException {
         if (merkleRoot == null) {
-            List<Sha256Hash> matchedHashes = new ArrayList<>();
+            List<Sha256Hash> matchedHashes = new ArrayList<Sha256Hash>();
             merkleRoot = merkleTree.getTxnHashAndMerkleRoot(matchedHashes);
 
             // Check that the shards are in the tree leaves
-            Set<Sha256Hash> hashesInTree = new HashSet<>();
+            Set<Sha256Hash> hashesInTree = new HashSet<Sha256Hash>();
             for (Sha256Hash hash: matchedHashes) {
                 hashesInTree.add(hash);
             }

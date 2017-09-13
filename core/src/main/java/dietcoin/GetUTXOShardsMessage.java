@@ -53,7 +53,7 @@ public class GetUTXOShardsMessage extends Message {
     }
 
     private List<UTXOShard> factoryListUTXOShard(Collection<UTXOShard> dolly) {
-        return new LinkedList<>(dolly);
+        return new LinkedList<UTXOShard>(dolly);
     }
 
     @Override

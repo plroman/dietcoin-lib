@@ -443,11 +443,12 @@ public class PeerGroup implements TransactionBroadcaster {
 
         // Dietcoin,
         if (chain instanceof DietBlockChain) {
+            final DietBlockChain chain2 = (DietBlockChain) chain;
             addBlocksDownloadedEventListener(new BlocksDownloadedEventListener() {
                 @Override
                 public void onBlocksDownloaded(Peer peer, Block block, FilteredBlock filteredBlock, int blocksLeft) {
                     if (blocksLeft == 0) {
-                        ((DietBlockChain) chain).onChainDownloadComplete(peer);
+                        chain2.onChainDownloadComplete(peer);
                     }
                 }
             });
