@@ -1,8 +1,14 @@
-target
+# java
+*.class
+
+# maven
+
+# eclipse
+.settings/
 .project
 .classpath
-.settings
-.idea
-*.iml
-*.chain
-*.spvchain
+bin/
+target/
+
+# mac
+.DS_Store

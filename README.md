@@ -1,3 +1,12 @@
+dietcoin-lib is a fork of bitcoinj-0.14.4, this repository only contains the library code.
+The programs using dietcoin-lib are in dietcoin-exp.
+
+To list the modifications made since the fork of bitcoinj-0.14.4
+    $ git diff --name-only v0.14.4 HEAD
+    $ git diff v0.14.4 HEAD
+
+_____
+
 [![Build Status](https://travis-ci.org/bitcoinj/bitcoinj.png?branch=master)](https://travis-ci.org/bitcoinj/bitcoinj)   [![Coverage Status](https://coveralls.io/repos/bitcoinj/bitcoinj/badge.png?branch=master)](https://coveralls.io/r/bitcoinj/bitcoinj?branch=master) 
 
 [![Visit our IRC channel](https://kiwiirc.com/buttons/irc.freenode.net/bitcoinj.png)](https://kiwiirc.com/client/irc.freenode.net/bitcoinj)
