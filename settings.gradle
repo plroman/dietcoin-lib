@@ -1,0 +1,10 @@
+rootProject.name = 'bitcoinj-parent'
+include ':bitcoinj-core'
+include ':bitcoinj-examples'
+include ':bitcoinj-tools'
+include ':bitcoinj-wallettemplate'
+
+project(':bitcoinj-core').projectDir = "$rootDir/core" as File
+project(':bitcoinj-examples').projectDir = "$rootDir/examples" as File
+project(':bitcoinj-tools').projectDir = "$rootDir/tools" as File
+project(':bitcoinj-wallettemplate').projectDir = "$rootDir/wallettemplate" as File

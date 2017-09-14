@@ -3,6 +3,10 @@
 
 # maven
 
+# gradle
+.gradle/
+build/
+
 # eclipse
 .settings/
 .project

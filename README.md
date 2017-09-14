@@ -1,11 +1,46 @@
-dietcoin-lib is a fork of bitcoinj-0.14.4, this repository only contains the library code.
-The programs using dietcoin-lib are in dietcoin-exp.
+### dietcoin-lib
 
-To list the modifications made since the fork of bitcoinj-0.14.4
+dietcoin-lib is a fork of bitcoinj-0.14.4, this repository only contains the library code.
+The programs using dietcoin-lib are in dietcoin-exp. Debug can be done using the examples sub-project as explained below.
+
+To list the modifications made since the fork of bitcoinj-0.14.4:
+
     $ git diff --name-only v0.14.4 HEAD
     $ git diff v0.14.4 HEAD
 
-_____
+#### Build
+
+This repository requires java 8 and gradle:
+
+    $ apt-get install openjdk-8-jdk openjdk-8-jre gradle maven
+
+To remove what gradle built:
+
+    $ gradle clean
+
+To build the project and create a fat jar with all the dependencies:
+
+    $ gradle build shadowjar
+
+#### Debug
+
+Pre-configure the project for eclipse, then in eclipse File > Open projects from file system:
+
+    $ gradle eclipse
+
+The library is in core/ and you can use the class DietExample to debug the library:
+
+    $ cd examples/
+    $ gradle shadowjar
+    $ java -jar build/libs/bitcoinj-examples-all.jar
+
+#### Switching back from gradle to maven
+
+    $ find . -name 'pom.xml.bkp' -exec sh -c 'f={}; echo mv "${f}" "${f:0:-4}"' \;
+    $ gradle clean
+    $ mvn eclipse:clean eclipse:eclipse
+
+----
 
 [![Build Status](https://travis-ci.org/bitcoinj/bitcoinj.png?branch=master)](https://travis-ci.org/bitcoinj/bitcoinj)   [![Coverage Status](https://coveralls.io/repos/bitcoinj/bitcoinj/badge.png?branch=master)](https://coveralls.io/r/bitcoinj/bitcoinj?branch=master) 
 
