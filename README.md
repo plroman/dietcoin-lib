@@ -20,7 +20,7 @@ To remove what gradle built:
 
 To build the project and create a fat jar with all the dependencies:
 
-    $ gradle build shadowjar
+    $ gradle shadowjar
 
 #### Debug
 
