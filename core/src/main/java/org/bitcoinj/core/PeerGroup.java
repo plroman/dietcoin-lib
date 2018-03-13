@@ -143,6 +143,8 @@ public class PeerGroup implements TransactionBroadcaster {
         = new CopyOnWriteArrayList<ListenerRegistration<OnTransactionBroadcastListener>>();
     // Peer discovery sources, will be polled occasionally if there aren't enough inactives.
     private final CopyOnWriteArraySet<PeerDiscovery> peerDiscoverers;
+    // Boolean used to activate/desactivate peer discovery
+    @GuardedBy("lock") private boolean discoveryEnabled = true;
     // The version message to use for new connections.
     @GuardedBy("lock") private VersionMessage versionMessage;
     // Maximum depth up to which pending transaction dependencies are downloaded, or 0 for disabled.
@@ -612,6 +614,14 @@ public class PeerGroup implements TransactionBroadcaster {
     };
 
     private void triggerConnections() {
+        lock.lock();
+        try {
+            if (!discoveryEnabled)
+                return;
+        } finally {
+            lock.unlock();
+        }
+
         // Run on a background thread due to the need to potentially retry and back off in the background.
         if (!executor.isShutdown())
             executor.execute(triggerConnectionsJob);
@@ -1034,6 +1044,33 @@ public class PeerGroup implements TransactionBroadcaster {
     /** Convenience method for addAddress(new PeerAddress(address, params.port)); */
     public void addAddress(InetAddress address) {
         addAddress(new PeerAddress(params, address, params.getPort()));
+    }
+
+    public void enablePeerDiscovery() {
+        lock.lock();
+        try {
+            discoveryEnabled = true;
+            triggerConnections();
+            log.info("Peer discovery enabled.");
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public void disablePeerDiscovery() {
+        lock.lock();
+        try {
+            discoveryEnabled = false;
+            if (vRunning) {
+                for (PeerDiscovery peerDiscovery : peerDiscoverers) {
+                    peerDiscovery.shutdown();
+                }
+                peerDiscoverers.clear();
+            }
+            log.info("Peer discovery disabled.");
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**
