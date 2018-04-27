@@ -107,18 +107,26 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
     }
 
     @Override
-    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block header, TransactionOutputChanges txOutChanges)
+    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block header, TransactionOutputChanges txOutChanges, boolean inMainChain)
             throws BlockStoreException, VerificationException {
         StoredBlock newBlock = storedPrev.build(header);
         blockStore.put(newBlock, new StoredUndoableBlock(newBlock.getHeader().getHash(), txOutChanges));
+        if (inMainChain) {
+            storedPrev.setNextBlockHash(header.getHash());
+            blockStore.put(storedPrev);
+        }
         return newBlock;
     }
 
     @Override
-    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block block)
+    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block block, boolean inMainChain)
             throws BlockStoreException, VerificationException {
         StoredBlock newBlock = storedPrev.build(block);
         blockStore.put(newBlock, new StoredUndoableBlock(newBlock.getHeader().getHash(), block.transactions));
+        if (inMainChain) {
+            storedPrev.setNextBlockHash(block.getHash());
+            blockStore.put(storedPrev);
+        }
         return newBlock;
     }
 

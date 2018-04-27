@@ -41,18 +41,24 @@ public class StoredBlock {
     // bytes to represent this field, so 12 bytes should be plenty for now.
     public static final int CHAIN_WORK_BYTES = 12;
     public static final byte[] EMPTY_BYTES = new byte[CHAIN_WORK_BYTES];
-    public static final int COMPACT_SERIALIZED_SIZE = Block.HEADER_SIZE + CHAIN_WORK_BYTES + 4;  // for height
+    public static final int COMPACT_SERIALIZED_SIZE = Block.HEADER_SIZE + CHAIN_WORK_BYTES + 4 + 1 + Sha256Hash.LENGTH;  // 4 height + 1 fullyVerified + 32 nextBlockHash
 
     private Block header;
     private BigInteger chainWork;
     private int height;
     private boolean fullyVerified;
+    private Sha256Hash nextBlockHash;
 
-    public StoredBlock(Block header, BigInteger chainWork, int height) {
+    public StoredBlock(Block header, BigInteger chainWork, int height, boolean fullyVerified, Sha256Hash nextBlockHash) {
         this.header = header;
         this.chainWork = chainWork;
         this.height = height;
-        this.fullyVerified = false;
+        this.fullyVerified = fullyVerified;
+        this.nextBlockHash = nextBlockHash;
+    }
+
+    public StoredBlock(Block header, BigInteger chainWork, int height, boolean fullyVerified) {
+        this(header, chainWork, height, fullyVerified, Sha256Hash.ZERO_HASH);
     }
 
     /**
@@ -86,6 +92,14 @@ public class StoredBlock {
         this.fullyVerified = fullyVerified;
     }
 
+    public Sha256Hash getNextBlockHash() {
+        return nextBlockHash;
+    }
+
+    public void setNextBlockHash(Sha256Hash nextBlockHash) {
+        this.nextBlockHash = nextBlockHash;
+    }
+
     /** Returns true if this objects chainWork is higher than the others. */
     public boolean moreWorkThan(StoredBlock other) {
         return chainWork.compareTo(other.chainWork) > 0;
@@ -112,7 +126,7 @@ public class StoredBlock {
         // the largest amount of work done not the tallest.
         BigInteger chainWork = this.chainWork.add(block.getWork());
         int height = this.height + 1;
-        return new StoredBlock(block, chainWork, height);
+        return new StoredBlock(block, chainWork, height, false);
     }
 
     /**
@@ -135,6 +149,8 @@ public class StoredBlock {
         }
         buffer.put(chainWorkBytes);
         buffer.putInt(getHeight());
+        buffer.put((byte) (fullyVerified ? 1 : 0));
+        buffer.put(nextBlockHash.getBytes(), 0, Sha256Hash.LENGTH);
         // Using unsafeBitcoinSerialize here can give us direct access to the same bytes we read off the wire,
         // avoiding serialization round-trips.
         byte[] bytes = getHeader().unsafeBitcoinSerialize();
@@ -147,9 +163,13 @@ public class StoredBlock {
         buffer.get(chainWorkBytes);
         BigInteger chainWork = new BigInteger(1, chainWorkBytes);
         int height = buffer.getInt();  // +4 bytes
+        boolean fullyVerified = (buffer.get() == 1); // +1 byte
+        byte[] hashBytes = new byte[Sha256Hash.LENGTH];
+        buffer.get(hashBytes); // +32 byte
+        Sha256Hash nextBlockHash = Sha256Hash.wrap(hashBytes);
         byte[] header = new byte[Block.HEADER_SIZE + 1];    // Extra byte for the 00 transactions length.
         buffer.get(header, 0, Block.HEADER_SIZE);
-        return new StoredBlock(params.getDefaultSerializer().makeBlock(header), chainWork, height);
+        return new StoredBlock(params.getDefaultSerializer().makeBlock(header), chainWork, height, fullyVerified, nextBlockHash);
     }
 
     @Override

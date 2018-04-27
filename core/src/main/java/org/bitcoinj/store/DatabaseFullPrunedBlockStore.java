@@ -104,8 +104,8 @@ public abstract class DatabaseFullPrunedBlockStore implements FullPrunedBlockSto
     private static final String INSERT_SETTINGS_SQL                             = "INSERT INTO settings(name, value) VALUES(?, ?)";
     private static final String UPDATE_SETTINGS_SQL                             = "UPDATE settings SET value = ? WHERE name = ?";
 
-    private static final String SELECT_HEADERS_SQL                              = "SELECT chainwork, height, header, wasundoable FROM headers WHERE hash = ?";
-    private static final String INSERT_HEADERS_SQL                              = "INSERT INTO headers(hash, chainwork, height, header, wasundoable) VALUES(?, ?, ?, ?, ?)";
+    private static final String SELECT_HEADERS_SQL                              = "SELECT chainwork, height, header, wasundoable, isfullyverified, nextblockhash FROM headers WHERE hash = ?";
+    private static final String INSERT_HEADERS_SQL                              = "INSERT INTO headers(hash, chainwork, height, header, wasundoable, isfullyverified, nextblockhash) VALUES(?, ?, ?, ?, ?, ?, ?)";
     private static final String UPDATE_HEADERS_SQL                              = "UPDATE headers SET wasundoable=? WHERE hash=?";
 
     private static final String SELECT_UNDOABLEBLOCKS_SQL                       = "SELECT txoutchanges, transactions FROM undoableblocks WHERE hash = ?";
@@ -562,7 +562,7 @@ public abstract class DatabaseFullPrunedBlockStore implements FullPrunedBlockSto
         try {
             // Set up the genesis block. When we start out fresh, it is by
             // definition the top of the chain.
-            StoredBlock storedGenesisHeader = new StoredBlock(params.getGenesisBlock().cloneAsHeader(), params.getGenesisBlock().getWork(), 0);
+            StoredBlock storedGenesisHeader = new StoredBlock(params.getGenesisBlock().cloneAsHeader(), params.getGenesisBlock().getWork(), 0, true);
             // The coinbase in the genesis block is not spendable. This is because of how Bitcoin Core inits
             // its database - the genesis transaction isn't actually in the db so its spent flags can never be updated.
             List<Transaction> genesisTransactions = Lists.newLinkedList();
@@ -622,6 +622,10 @@ public abstract class DatabaseFullPrunedBlockStore implements FullPrunedBlockSto
             s.setInt(3, storedBlock.getHeight());
             s.setBytes(4, storedBlock.getHeader().cloneAsHeader().unsafeBitcoinSerialize());
             s.setBoolean(5, wasUndoable);
+            s.setBoolean(6, storedBlock.isFullyVerified());
+            byte[] nextHashBytes = new byte[28];
+            System.arraycopy(storedBlock.getNextBlockHash().getBytes(), 4, nextHashBytes, 0, 28);
+            s.setBytes(7, nextHashBytes);
             s.executeUpdate();
             s.close();
         } catch (SQLException e) {
@@ -752,7 +756,9 @@ public abstract class DatabaseFullPrunedBlockStore implements FullPrunedBlockSto
             int height = results.getInt(2);
             Block b = params.getDefaultSerializer().makeBlock(results.getBytes(3));
             b.verifyHeader();
-            StoredBlock stored = new StoredBlock(b, chainWork, height);
+            boolean isFullyVerified = results.getBoolean(5);
+            Sha256Hash nextBlockHash = Sha256Hash.wrap(results.getBytes(6));
+            StoredBlock stored = new StoredBlock(b, chainWork, height, isFullyVerified, nextBlockHash);
             return stored;
         } catch (SQLException ex) {
             throw new BlockStoreException(ex);

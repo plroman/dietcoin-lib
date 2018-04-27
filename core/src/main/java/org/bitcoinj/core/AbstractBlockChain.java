@@ -294,23 +294,44 @@ public abstract class AbstractBlockChain {
      * This version is used when the transactions have not been verified.
      * @param storedPrev The {@link StoredBlock} which immediately precedes block.
      * @param block The {@link Block} to add/update.
+     * @param inMainChain Boolean to specify if the nextBlockHash of the prevBlock should be updated
      * @return the newly created {@link StoredBlock}
      */
-    protected abstract StoredBlock addToBlockStore(StoredBlock storedPrev, Block block)
+    protected abstract StoredBlock addToBlockStore(StoredBlock storedPrev, Block block, boolean inMainChain)
             throws BlockStoreException, VerificationException;
     
     /**
+     * Similar behavior as addToBlockStore(StoredBlock, Block, boolean) where the boolean is set to true.
+     */
+    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block block)
+            throws BlockStoreException, VerificationException {
+        return addToBlockStore(storedPrev, block, true);
+    }
+
+    /**
+     * Deprecated in Dietcoin to the profit of addToBlockStore(StoredBlock, Block, boolean).
      * Adds/updates the given {@link StoredBlock} with the block store.
      * This version is used when the transactions have already been verified to properly spend txOutputChanges.
      * @param storedPrev The {@link StoredBlock} which immediately precedes block.
      * @param header The {@link Block} to add/update.
      * @param txOutputChanges The total sum of all changes made by this block to the set of open transaction outputs
      *                        (from a call to connectTransactions), if in fully verifying mode (null otherwise).
+     * @param inMainChain Boolean to specify if the nextBlockHash of the prevBlock should be updated
      * @return the newly created {@link StoredBlock}
      */
     protected abstract StoredBlock addToBlockStore(StoredBlock storedPrev, Block header,
-                                                   @Nullable TransactionOutputChanges txOutputChanges)
+                                                   @Nullable TransactionOutputChanges txOutputChanges, boolean inMainChain)
             throws BlockStoreException, VerificationException;
+
+    /**
+     * Similar behavior as addToBlockStore(StoredBlock, Block, TransactionOutputChanges, boolean) where the boolean is set to true.
+     */
+    @Deprecated
+    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block header,
+                                                   @Nullable TransactionOutputChanges txOutputChanges)
+            throws BlockStoreException, VerificationException {
+        return addToBlockStore(storedPrev, header, txOutputChanges, true);
+    }
 
     /**
      * Rollback the block store to a given height. This is currently only supported by {@link BlockChain} instances.
@@ -558,9 +579,8 @@ public abstract class AbstractBlockChain {
             // This block connects to the best known block, it is a normal continuation of the system.
             TransactionOutputChanges txOutChanges = null;
             if (shouldVerifyTransactions())
-                txOutChanges = connectTransactions(storedPrev.getHeight() + 1, block);
-            StoredBlock newStoredBlock = addToBlockStore(storedPrev,
-                    block.transactions == null ? block : block.cloneAsHeader(), txOutChanges);
+                connectTransactions(storedPrev.getHeight() + 1, block);
+            StoredBlock newStoredBlock = addToBlockStore(storedPrev, block);
             versionTally.add(block.getVersion());
             setChainHead(newStoredBlock);
             log.debug("Chain is now {} blocks high, running listeners", newStoredBlock.getHeight());
@@ -591,7 +611,7 @@ public abstract class AbstractBlockChain {
                     throw new VerificationException("Block forks the chain but splitPoint is null");
                 } else {
                     // We aren't actually spending any transactions (yet) because we are on a fork
-                    addToBlockStore(storedPrev, block);
+                    addToBlockStore(storedPrev, block, false);
                     int splitPointHeight = splitPoint.getHeight();
                     String splitPointHash = splitPoint.getHeader().getHashAsString();
                     log.info("Block forks the chain at height {}/block {}, but it did not cause a reorganize:\n{}",
@@ -777,12 +797,14 @@ public abstract class AbstractBlockChain {
                 Block cursorBlock = cursor.getHeader();
                 if (expensiveChecks && cursorBlock.getTimeSeconds() <= getMedianTimestampOfRecentBlocks(cursor.getPrev(blockStore), blockStore))
                     throw new VerificationException("Block's timestamp is too early during reorg");
-                TransactionOutputChanges txOutChanges;
-                if (cursor != newChainHead || block == null)
-                    txOutChanges = connectTransactions(cursor);
-                else
-                    txOutChanges = connectTransactions(newChainHead.getHeight(), block);
-                storedNewHead = addToBlockStore(storedNewHead, cursorBlock.cloneAsHeader(), txOutChanges);
+                if (cursor != newChainHead || block == null) {
+                    connectTransactions(cursor);
+                    storedNewHead = addToBlockStore(storedNewHead, cursorBlock);
+                } else {
+                    connectTransactions(newChainHead.getHeight(), block);
+                    storedNewHead = addToBlockStore(storedNewHead, block);
+                }
+                // TODO DTC: what's the behavior when there is an invalid block in the new branch?
             }
         } else {
             // (Finally) write block to block store
@@ -891,6 +913,7 @@ public abstract class AbstractBlockChain {
     }
 
     protected void setChainHead(StoredBlock chainHead) throws BlockStoreException {
+        // TODO DTC: why is it out of the sync block?
         doSetChainHead(chainHead);
         synchronized (chainHeadLock) {
             this.chainHead = chainHead;

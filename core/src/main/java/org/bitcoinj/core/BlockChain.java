@@ -83,18 +83,26 @@ public class BlockChain extends AbstractBlockChain {
     }
 
     @Override
-    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader, TransactionOutputChanges txOutChanges)
+    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader, TransactionOutputChanges txOutChanges, boolean inMainChain)
             throws BlockStoreException, VerificationException {
         StoredBlock newBlock = storedPrev.build(blockHeader);
         blockStore.put(newBlock);
+        if (inMainChain) {
+            storedPrev.setNextBlockHash(blockHeader.getHash());
+            blockStore.put(storedPrev);
+        }
         return newBlock;
     }
     
     @Override
-    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader)
+    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader, boolean inMainChain)
             throws BlockStoreException, VerificationException {
         StoredBlock newBlock = storedPrev.build(blockHeader);
         blockStore.put(newBlock);
+        if (inMainChain) {
+            storedPrev.setNextBlockHash(blockHeader.getHash());
+            blockStore.put(storedPrev);
+        }
         return newBlock;
     }
 
@@ -110,6 +118,7 @@ public class BlockChain extends AbstractBlockChain {
             // Look for the block we want to be the new chain head
             StoredBlock newChainHead = blockStore.getChainHead();
             while (newChainHead.getHeight() > height) {
+                newChainHead.setNextBlockHash(null);
                 newChainHead = newChainHead.getPrev(blockStore);
                 if (newChainHead == null)
                     throw new BlockStoreException("Unreachable height");

@@ -108,19 +108,27 @@ public class DietBlockChain extends AbstractBlockChain {
      */
 
     @Override
-    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader)
+    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader, boolean inMainChain)
             throws BlockStoreException, VerificationException {
         StoredBlock newBlock = storedPrev.build(blockHeader);
         blockStore.put(newBlock);
+        if (inMainChain) {
+            storedPrev.setNextBlockHash(blockHeader.getHash());
+            blockStore.put(storedPrev);
+        }
         return newBlock;
     }
 
     @Override
     protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader,
-            TransactionOutputChanges txOutputChanges) throws BlockStoreException, VerificationException {
+            TransactionOutputChanges txOutputChanges, boolean inMainChain) throws BlockStoreException, VerificationException {
         // TODO: handle txoutputchanges in stored shards?
         StoredBlock newBlock = storedPrev.build(blockHeader);
         blockStore.put(newBlock);
+        if (inMainChain) {
+            storedPrev.setNextBlockHash(blockHeader.getHash());
+            blockStore.put(storedPrev);
+        }
         return newBlock;
     }
 

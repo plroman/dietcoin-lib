@@ -18,6 +18,8 @@ package org.bitcoinj.core;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
+import java.util.List;
+
 /**
  * <p>Represents the "inv" P2P network message. An inv contains a list of hashes of either blocks or transactions. It's
  * a bandwidth optimization - on receiving some data, a (fully validating) peer sends every connected peer an inv
@@ -30,9 +32,19 @@ public class InventoryMessage extends ListMessage {
 
     /** A hard coded constant in the protocol. */
     public static final int MAX_INV_SIZE = 50000;
+    /** Used when replying with an inv to a getblocks message */
+    public static final int MAX_BLOCKS = 500;
 
     public InventoryMessage(NetworkParameters params, byte[] bytes) throws ProtocolException {
         super(params, bytes);
+    }
+
+    /** Creates a new inv message when replying to a getblocks message */
+    public InventoryMessage(NetworkParameters params, List<Block> blocks) throws ProtocolException {
+        super(params);
+        for (Block block: blocks) {
+            addBlock(block);
+        }
     }
 
     /**

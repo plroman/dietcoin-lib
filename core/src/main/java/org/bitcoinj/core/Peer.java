@@ -22,6 +22,7 @@ import org.bitcoinj.core.listeners.*;
 import org.bitcoinj.net.StreamConnection;
 import org.bitcoinj.store.BlockStore;
 import org.bitcoinj.store.BlockStoreException;
+import org.bitcoinj.store.FullPrunedBlockStore;
 import org.bitcoinj.utils.ListenerRegistration;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.Wallet;
@@ -49,6 +50,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+
 
 /**
  * <p>A Peer handles the high level communication with a Bitcoin node, extending a {@link PeerSocketHandler} which
@@ -507,6 +509,9 @@ public class Peer extends PeerSocketHandler {
             processAddressMessage((AddressMessage) m);
         } else if (m instanceof HeadersMessage) {
             processHeaders((HeadersMessage) m);
+        } else if (m instanceof GetBlocksMessage) {
+            // GetHeadersMessage is a subclass of GetBlocks message so this processes both messages
+            processGetBlocksGetHeaders((GetBlocksMessage) m);
         } else if (m instanceof AlertMessage) {
             processAlert((AlertMessage) m);
         } else if (m instanceof VersionMessage) {
@@ -754,6 +759,67 @@ public class Peer extends PeerSocketHandler {
         } catch (PrunedException e) {
             // Unreachable when in SPV mode.
             throw new RuntimeException(e);
+        }
+    }
+
+
+    /** Process both getblocks and getheaders message since they are similar */
+    protected void processGetBlocksGetHeaders(GetBlocksMessage m) {
+        String msgType = "getblocks";
+        int maxItems = InventoryMessage.MAX_BLOCKS;
+        if (m instanceof GetHeadersMessage) {
+            msgType = "getheaders";
+            maxItems = HeadersMessage.MAX_HEADERS;
+        }
+
+        // TODO DTC: replace by a server boolean
+        if (!(blockChain.getBlockStore() instanceof FullPrunedBlockStore)) {
+            log.warn("{}: Received unhandled " + msgType + " message because we are not a full node: {}", this, m);
+            return;
+        }
+        log.info("{}: Received " + msgType + " message, locator.size: {} stopHash: {}", getAddress(), m.locator.size(), m.stopHash);
+
+        lock.lock();
+        try {
+            BlockStore store = blockChain.getBlockStore();
+            Sha256Hash stopHash = m.getStopHash();
+            List<Sha256Hash> locators = m.getLocator();
+
+            // Find lowest block/header to send
+            int splitHeight = 0;
+            Sha256Hash splitHash = context.getParams().getGenesisBlock().getHash();
+            for (Sha256Hash locator: locators) {
+                try {
+                    int locatorHeight = store.get(locator).getHeight();
+                    if (locatorHeight > splitHeight) {
+                        splitHeight = locatorHeight;
+                        splitHash = locator;
+                    }
+                } catch (BlockStoreException e) {
+                    // Ignore, this locator sent in the message is unknown or not part of the main chain
+                }
+            }
+
+            // Use the forward links saved in StoredBlock to build the list of blocks/headers to send
+            try {
+                List<Block> items = new ArrayList<>();
+                Sha256Hash nextHash = store.get(splitHash).getNextBlockHash();
+                for (int nbItems = 0; nbItems < maxItems && !nextHash.equals(stopHash); nbItems++) {
+                    StoredBlock nextBlock = store.get(nextHash);
+                    items.add(nextBlock.getHeader());
+                    nextHash = nextBlock.getNextBlockHash();
+                }
+                if (m instanceof GetHeadersMessage) {
+                    sendMessage(new HeadersMessage(params, items));
+                } else {
+                    sendMessage(new InventoryMessage(params, items));
+                }
+            } catch (BlockStoreException e) {
+                log.error("Failed to get a header from the block store");
+                throw new RuntimeException(e);
+            }
+        } finally {
+            lock.unlock();
         }
     }
 

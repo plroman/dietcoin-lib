@@ -50,6 +50,7 @@ public class GetBlocksMessage extends Message {
         cursor = offset;
         version = readUint32();
         int startCount = (int) readVarInt();
+        // TODO DTC: why 500 ? that's the limit of items in the response but is it also in the request?
         if (startCount > 500)
             throw new ProtocolException("Number of locators cannot be > 500, received: " + startCount);
         length = cursor - offset + ((startCount + 1) * 32);
