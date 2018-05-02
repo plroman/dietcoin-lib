@@ -293,4 +293,15 @@ public class VersionMessage extends Message {
         return clientVersion >= GetUTXOsMessage.MIN_PROTOCOL_VERSION &&
                 (localServices & NODE_GETUTXOS) == NODE_GETUTXOS;
     }
+
+    public void setServiceFlag(int flag) {
+        switch (flag) {
+        case NODE_NETWORK:
+        case NODE_GETUTXOS:
+            localServices = localServices | flag;
+            break;
+        default:
+            throw new IllegalArgumentException("The given service flag " + flag + " is not defined in the VersionMessage class");
+        }
+    }
 }

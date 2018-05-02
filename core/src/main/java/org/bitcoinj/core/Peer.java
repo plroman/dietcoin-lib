@@ -84,6 +84,8 @@ public class Peer extends PeerSocketHandler {
         = new CopyOnWriteArrayList<ListenerRegistration<PreMessageReceivedEventListener>>();
     private final CopyOnWriteArrayList<ListenerRegistration<OnTransactionBroadcastListener>> onTransactionEventListeners
         = new CopyOnWriteArrayList<ListenerRegistration<OnTransactionBroadcastListener>>();
+    // Should the data requests from other nodes be ignored
+    private boolean isServer;
     // Whether to try and download blocks and transactions from this peer. Set to false by PeerGroup if not the
     // primary peer. This is to avoid redundant work and concurrency problems with downloading the same chain
     // in parallel.
@@ -244,6 +246,7 @@ public class Peer extends PeerSocketHandler {
         this.vMinProtocolVersion = params.getProtocolVersionNum(NetworkParameters.ProtocolVersion.PONG);
         this.wallets = new CopyOnWriteArrayList<Wallet>();
         this.context = Context.get();
+        this.isServer = false;
 
         this.versionHandshakeFuture.addListener(new Runnable() {
             @Override
@@ -270,6 +273,14 @@ public class Peer extends PeerSocketHandler {
     public Peer(NetworkParameters params, AbstractBlockChain blockChain, PeerAddress peerAddress, String thisSoftwareName, String thisSoftwareVersion) {
         this(params, new VersionMessage(params, blockChain.getBestChainHeight()), blockChain, peerAddress);
         this.versionMessage.appendToSubVer(thisSoftwareName, thisSoftwareVersion, null);
+    }
+
+    public Peer(NetworkParameters params, AbstractBlockChain blockChain, PeerAddress peerAddress, String thisSoftwareName, String thisSoftwareVersion, boolean isServer) {
+        this(params, blockChain, peerAddress, thisSoftwareName, thisSoftwareVersion);
+        this.isServer = isServer;
+        if (isServer) {
+            this.versionMessage.setServiceFlag(VersionMessage.NODE_NETWORK);
+        }
     }
 
     /** Deprecated: use the more specific event handler methods instead */
@@ -578,17 +589,16 @@ public class Peer extends PeerSocketHandler {
                 vPeerVersionMessage.localServices,
                 String.format(Locale.US, "%tF %tT", peerTime, peerTime),
                 vPeerVersionMessage.bestHeight);
-        // bitcoinj is a client mode implementation. That means there's not much point in us talking to other client
-        // mode nodes because we can't download the data from them we need to find/verify transactions. Some bogus
-        // implementations claim to have a block chain in their services field but then report a height of zero, filter
-        // them out here.
-        if (!vPeerVersionMessage.hasBlockChain() ||
+        // bitcoinj is a client mode implementation, but this enables bitcoinj to act as a (not fully featured) full node
+        if (!isServer && !vPeerVersionMessage.hasBlockChain() ||
                 (!params.allowEmptyPeerChain() && vPeerVersionMessage.bestHeight == 0)) {
             // Shut down the channel gracefully.
-            log.info("{}: Peer does not have a copy of the block chain.", this);
+            log.info("{}: Peer does not have a copy of the block chain. Closing the channel.", this);
             close();
             return;
         }
+        // Some bogus implementations claim to have a block chain in their services field but then report a height of
+        // zero, filter them out here.
         if (vPeerVersionMessage.bestHeight < 0)
             // In this case, it's a protocol violation.
             throw new ProtocolException("Peer reports invalid best height: " + vPeerVersionMessage.bestHeight);
@@ -772,8 +782,7 @@ public class Peer extends PeerSocketHandler {
             maxItems = HeadersMessage.MAX_HEADERS;
         }
 
-        // TODO DTC: replace by a server boolean
-        if (!(blockChain.getBlockStore() instanceof FullPrunedBlockStore)) {
+        if (!isServer) {
             log.warn("{}: Received unhandled " + msgType + " message because we are not a full node: {}", this, m);
             return;
         }
@@ -816,7 +825,6 @@ public class Peer extends PeerSocketHandler {
                 }
             } catch (BlockStoreException e) {
                 log.error("Failed to get a header from the block store");
-                throw new RuntimeException(e);
             }
         } finally {
             lock.unlock();
