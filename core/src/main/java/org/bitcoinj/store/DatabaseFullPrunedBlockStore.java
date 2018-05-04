@@ -108,7 +108,7 @@ public abstract class DatabaseFullPrunedBlockStore implements FullPrunedBlockSto
     private static final String INSERT_HEADERS_SQL                              = "INSERT INTO headers(hash, chainwork, height, header, wasundoable, isfullyverified, nextblockhash) VALUES(?, ?, ?, ?, ?, ?, ?)";
     private static final String UPDATE_HEADERS_SQL                              = "UPDATE headers SET wasundoable=? WHERE hash=?";
 
-    private static final String SELECT_UNDOABLEBLOCKS_SQL                       = "SELECT txoutchanges, transactions FROM undoableblocks WHERE hash = ?";
+    private static final String SELECT_UNDOABLEBLOCKS_SQL                       = "SELECT txoutchanges, transactions, height FROM undoableblocks WHERE hash = ?";
     private static final String INSERT_UNDOABLEBLOCKS_SQL                       = "INSERT INTO undoableblocks(hash, height, txoutchanges, transactions) VALUES(?, ?, ?, ?)";
     private static final String UPDATE_UNDOABLEBLOCKS_SQL                       = "UPDATE undoableblocks SET txoutchanges=?, transactions=? WHERE hash = ?";
     private static final String DELETE_UNDOABLEBLOCKS_SQL                       = "DELETE FROM undoableblocks WHERE height <= ?";
@@ -809,6 +809,7 @@ public abstract class DatabaseFullPrunedBlockStore implements FullPrunedBlockSto
             // Parse it.
             byte[] txOutChanges = results.getBytes(1);
             byte[] transactions = results.getBytes(2);
+            int height = results.getInt(3);
             StoredUndoableBlock block;
             if (txOutChanges == null) {
                 int offset = 0;
@@ -819,6 +820,7 @@ public abstract class DatabaseFullPrunedBlockStore implements FullPrunedBlockSto
                 List<Transaction> transactionList = new LinkedList<Transaction>();
                 for (int i = 0; i < numTxn; i++) {
                     Transaction tx = params.getDefaultSerializer().makeTransaction(transactions, offset);
+                    tx.setInBlockOfHeight(height);
                     transactionList.add(tx);
                     offset += tx.getMessageSize();
                 }

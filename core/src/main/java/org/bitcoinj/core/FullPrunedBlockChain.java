@@ -119,6 +119,11 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
         StoredBlock newBlock = storedPrev.build(block.cloneAsHeader());
         StoredUndoableBlock undoableBlock = blockStore.getUndoBlock(block.getHash());
 
+        // Store the height of the block in the transactions to later be able to rollback the UTXO set
+        for (Transaction tx : block.transactions) {
+            tx.setInBlockOfHeight(newBlock.getHeight());
+        }
+
         if (undoableBlock != null || block.transactions == null) {
             // txs are already stored in a StoredUndoableBlock or the block is a header
             blockStore.put(newBlock);
@@ -135,6 +140,8 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
 
     @Override
     protected void rollbackBlockStore(int height) throws BlockStoreException {
+        // TODO DTC: implement it for the UTXO set or is it complementary to disconnectTransactions and is only called
+        // if the class is BlockChain?
         throw new BlockStoreException("Unsupported");
     }
 
@@ -506,15 +513,68 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
         checkState(lock.isHeldByCurrentThread());
         blockStore.beginDatabaseBatchWrite();
         try {
-            // TODO DTC: the UTXO changes are not stored anymore so they need to be recomputed on the fly
-            if (true) throw new UnsupportedOperationException("Re-organizations are currently unsupported.");
             StoredUndoableBlock undoBlock = blockStore.getUndoBlock(oldBlock.getHeader().getHash());
             if (undoBlock == null) throw new PrunedException(oldBlock.getHeader().getHash());
+
+            List<UTXO> txOutsSpent = new LinkedList<>();
+            List<UTXO> txOutsCreated = new LinkedList<>();
             TransactionOutputChanges txOutChanges = undoBlock.getTxOutChanges();
-            for (UTXO out : txOutChanges.txOutsSpent)
+            if (txOutChanges != null) {
+                // Backward compatibility, when transactions are not stored
+                txOutsSpent = txOutChanges.txOutsSpent;
+                txOutsCreated = txOutChanges.txOutsCreated;
+            } else {
+                // Compute on the fly the set of UTXOs that changed with this block
+                for (Transaction tx : undoBlock.getTransactions()) {
+                    boolean isCoinBase = tx.isCoinBase();
+                    Sha256Hash hash = tx.getHash();
+
+                    for (TransactionInput in : tx.getInputs()) {
+                        UTXO prevOut = blockStore.getTransactionOutput(in.getOutpoint().getHash(), in.getOutpoint().getIndex());
+                        if (prevOut != null) {
+                            log.warn("Rolling back the UTXO set but some spent UTXO are still in storage: " + prevOut);
+                        }
+
+                        Transaction oldTx = in.getConnectedTransaction();
+                        TransactionOutput oldOut = oldTx.getOutput(in.getOutpoint().getIndex());
+                        Script script = getScript(oldOut.getScriptBytes());
+
+                        UTXO utxo = new UTXO(
+                                in.getOutpoint().getHash(),
+                                in.getOutpoint().getIndex(),
+                                oldOut.getValue(),
+                                oldTx.getInBlockOfHeight(),
+                                oldTx.isCoinBase(),
+                                script,
+                                getScriptAddress(script)
+                                );
+                        // If the spent TXO is from the same block, remove it from the cached set instead of from the store
+                        if (!txOutsCreated.remove(utxo)) {
+                            txOutsSpent.add(utxo);
+                        }
+                    }
+
+                    for (TransactionOutput out : tx.getOutputs()) {
+                        Script script = getScript(out.getScriptBytes());
+                        UTXO utxo = new UTXO(
+                                hash,
+                                out.getIndex(),
+                                out.getValue(),
+                                oldBlock.getHeight(),
+                                isCoinBase,
+                                script,
+                                getScriptAddress(script));
+                        txOutsCreated.add(utxo);
+                    }
+                }
+            }
+            // Add back the inputs to the store and remove the now non-existing outputs
+            for (UTXO out : txOutsSpent) {
                 blockStore.addUnspentTransactionOutput(out);
-            for (UTXO out : txOutChanges.txOutsCreated)
+            }
+            for (UTXO out : txOutsCreated) {
                 blockStore.removeUnspentTransactionOutput(out);
+            }
         } catch (PrunedException e) {
             blockStore.abortDatabaseBatchWrite();
             throw e;

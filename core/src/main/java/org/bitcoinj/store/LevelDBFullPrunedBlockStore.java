@@ -662,8 +662,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
                 return null;
             }
             ByteBuffer bb = ByteBuffer.wrap(result);
-            bb.getInt();// TODO Read height - but seems to be unused - maybe can
-                        // skip storing it but only 4 bytes!
+            int height = bb.getInt();
             int txOutSize = bb.getInt();
 
             StoredUndoableBlock block;
@@ -677,6 +676,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
                 List<Transaction> transactionList = new LinkedList<Transaction>();
                 for (int i = 0; i < numTxn; i++) {
                     Transaction tx = new Transaction(params, transactions, offset);
+                    tx.setInBlockOfHeight(height);
                     transactionList.add(tx);
                     offset += tx.getMessageSize();
                 }

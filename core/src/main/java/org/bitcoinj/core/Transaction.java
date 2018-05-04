@@ -147,6 +147,10 @@ public class Transaction extends ChildMessage {
     // can properly keep track of optimal encoded size
     private int optimalEncodingMessageSize;
 
+    // Height of the block containing the transaction. It should be sent over the network as it is not part of the
+    // transaction itself. If the transaction is not included in a block, the value of this field is -1.
+    private int inBlockOfHeight;
+
     /**
      * This enum describes the underlying reason the transaction was created. It's useful for rendering wallet GUIs
      * more appropriately.
@@ -186,13 +190,18 @@ public class Transaction extends ChildMessage {
     @Nullable
     private String memo;
 
-    public Transaction(NetworkParameters params) {
+    public Transaction(NetworkParameters params, int blockHeight) {
         super(params);
         version = 1;
         inputs = new ArrayList<TransactionInput>();
         outputs = new ArrayList<TransactionOutput>();
         // We don't initialize appearsIn deliberately as it's only useful for transactions stored in the wallet.
         length = 8; // 8 for std fields
+        inBlockOfHeight = blockHeight;
+    }
+
+    public Transaction(NetworkParameters params) {
+        this(params, -1);
     }
 
     /**
@@ -1373,5 +1382,21 @@ public class Transaction extends ChildMessage {
      */
     public void setMemo(String memo) {
         this.memo = memo;
+    }
+
+    /**
+     * Returns the height of the block in which this transaction is stored.
+     * @return value set to -1 if not present in the chain (e.g., in the mempool or for testing)
+     */
+    public int getInBlockOfHeight() {
+        return inBlockOfHeight;
+    }
+
+    /**
+     * Set the block height in which this transaction is found.
+     * @param inBlockOfHeight: set to -1 if not present in the chain (e.g., in the mempool or for testing)
+     */
+    public void setInBlockOfHeight(int inBlockOfHeight) {
+        this.inBlockOfHeight = inBlockOfHeight;
     }
 }

@@ -901,7 +901,7 @@ public class Block extends Message {
     void addCoinbaseTransaction(byte[] pubKeyTo, Coin value, final int height) {
         unCacheTransactions();
         transactions = new ArrayList<Transaction>();
-        Transaction coinbase = new Transaction(params);
+        Transaction coinbase = new Transaction(params, height);
         final ScriptBuilder inputBuilder = new ScriptBuilder();
 
         if (height >= Block.BLOCK_HEIGHT_GENESIS) {
@@ -944,16 +944,16 @@ public class Block extends Message {
      * @param height block height, if known, or -1 otherwise.
      */
     Block createNextBlock(@Nullable final Address to, final long version,
-                          @Nullable TransactionOutPoint prevOut, final long time,
-                          final byte[] pubKey, final Coin coinbaseValue,
-                          final int height) {
+            @Nullable TransactionOutPoint prevOut, final long time,
+            final byte[] pubKey, final Coin coinbaseValue,
+            final int height) {
         Block b = new Block(params, version);
         b.setDifficultyTarget(difficultyTarget);
         b.addCoinbaseTransaction(pubKey, coinbaseValue, height);
 
         if (to != null) {
             // Add a transaction paying 50 coins to the "to" address.
-            Transaction t = new Transaction(params);
+            Transaction t = new Transaction(params, height);
             t.addOutput(new TransactionOutput(params, t, FIFTY_COINS, to));
             // The input does not really need to be a valid signature, as long as it has the right general form.
             TransactionInput input;
