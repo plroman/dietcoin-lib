@@ -61,4 +61,9 @@ public class GetDataMessage extends ListMessage {
     public Sha256Hash getHashOf(int i) {
         return getItems().get(i).hash;
     }
+
+    @Override
+    protected String getMessageName() {
+        return "getdata";
+    }
 }

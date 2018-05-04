@@ -772,7 +772,6 @@ public class Peer extends PeerSocketHandler {
         }
     }
 
-
     /** Process both getblocks and getheaders message since they are similar */
     protected void processGetBlocksGetHeaders(GetBlocksMessage m) {
         String msgType = "getblocks";
@@ -783,10 +782,10 @@ public class Peer extends PeerSocketHandler {
         }
 
         if (!isServer) {
-            log.warn("{}: Received unhandled " + msgType + " message because we are not a full node: {}", this, m);
+            log.warn("{}: Received unhandled {} message because we are not a full node: {}", getAddress(), msgType, m);
             return;
         }
-        log.info("{}: Received " + msgType + " message, locator.size: {} stopHash: {}", getAddress(), m.locator.size(), m.stopHash);
+        log.info("{}: Received {} message, locator.size: {} stopHash: {}", getAddress(), msgType, m.locator.size(), m.stopHash);
 
         lock.lock();
         try {
@@ -824,7 +823,7 @@ public class Peer extends PeerSocketHandler {
                     sendMessage(new InventoryMessage(params, items));
                 }
             } catch (BlockStoreException e) {
-                log.error("Failed to get a header from the block store");
+                log.error("{}: Failed to get a header from the block store", getAddress());
             }
         } finally {
             lock.unlock();
@@ -832,20 +831,80 @@ public class Peer extends PeerSocketHandler {
     }
 
     protected void processGetData(GetDataMessage getdata) {
-        log.info("{}: Received getdata message: {}", getAddress(), getdata.toString());
-        ArrayList<Message> items = new ArrayList<Message>();
-        for (ListenerRegistration<GetDataEventListener> registration : getDataEventListeners) {
-            if (registration.executor != Threading.SAME_THREAD) continue;
-            List<Message> listenerItems = registration.listener.getData(this, getdata);
-            if (listenerItems == null) continue;
-            items.addAll(listenerItems);
-        }
-        if (items.isEmpty()) {
+        // TODO DTC: merge the old "client" part and the full node part better?
+
+        if (!isServer) {
+            log.info("{}: Received getdata message, processing it as a light node: {}", getAddress(), getdata.toString());
+            ArrayList<Message> items = new ArrayList<Message>();
+            for (ListenerRegistration<GetDataEventListener> registration : getDataEventListeners) {
+                if (registration.executor != Threading.SAME_THREAD) continue;
+                List<Message> listenerItems = registration.listener.getData(this, getdata);
+                if (listenerItems == null) continue;
+                items.addAll(listenerItems);
+            }
+            if (!items.isEmpty()) {
+                log.info("{}: Sending {} items gathered from listeners to peer", getAddress(), items.size());
+                for (Message item : items) {
+                    sendMessage(item);
+                }
+            }
             return;
         }
-        log.info("{}: Sending {} items gathered from listeners to peer", getAddress(), items.size());
-        for (Message item : items) {
-            sendMessage(item);
+
+        if (!(blockChain.getBlockStore() instanceof FullPrunedBlockStore)) {
+            log.warn("{}: Received unhandled getdata message because we are not a full node: {}", getAddress(), getdata);
+            return;
+        }
+        FullPrunedBlockStore store = (FullPrunedBlockStore) blockChain.getBlockStore();
+
+        List<InventoryItem> itemsNotFound = new LinkedList<>();
+        boolean sentBlocks = false;
+        lock.lock();
+        try {
+            for (InventoryItem item: getdata.getItems()) {
+                if (item.type == InventoryItem.Type.Error) {
+                    // Ignored
+                    log.warn("{}: Received getdata with an error item: {}", getAddress(), item.hash);
+                    continue;
+                } else if (item.type == InventoryItem.Type.Transaction) {
+                    // No mempool and no relay set so these messages are ignored
+                    // TODO DTC: implement mempool and relay set?
+                    log.warn("{}: Received an ansupported getdata on a transaction: {}", getAddress(), item.hash);
+                    itemsNotFound.add(item);
+                    continue;
+                } else if (item.type == InventoryItem.Type.Block) {
+                    try {
+                        StoredBlock storedBlock = blockChain.getBlockStore().get(item.hash);
+                        StoredUndoableBlock blockWithTx = store.getUndoBlock(item.hash);
+                        if (storedBlock != null && blockWithTx != null) {
+                            Block block = new Block(params, storedBlock.getHeader().cloneAsHeader(), blockWithTx.getTransactions());
+                            sendMessage(block);
+                            sentBlocks = true;
+                        }
+                    } catch (BlockStoreException e) {
+                        itemsNotFound.add(item);
+                        log.warn("{}: Replying to a getdata with a notfound after failing to load block: {}", getAddress(), item.hash);
+                        log.warn(e.getMessage());
+                    }
+                } else if (item.type == InventoryItem.Type.FilteredBlock) {
+                    // TODO DTC: implement in pair with the bloom filters
+                    itemsNotFound.add(item);
+                    throw new UnsupportedOperationException("getdata on a filteredblock not yet handled");
+                }
+            }
+        } finally {
+            // Send the notfound message even if an exception is thrown
+            if (!itemsNotFound.isEmpty()) {
+                sendMessage(new NotFoundMessage(params, itemsNotFound));
+            }
+
+            // If blocks were sent (e.g., during a catchup), also send the hash of the head as bitcoin-core does
+            if (sentBlocks) {
+                InventoryMessage invMsg = new InventoryMessage(params);
+                invMsg.addBlock(blockChain.getChainHead().getHeader());
+                sendMessage(invMsg);
+            }
+            lock.unlock();
         }
     }
 

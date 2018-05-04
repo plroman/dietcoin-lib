@@ -129,4 +129,27 @@ public abstract class ListMessage extends Message {
     public int hashCode() {
         return items.hashCode();
     }
+
+    protected abstract String getMessageName();
+
+    @Override
+    public String toString() {
+        int counterError = 0, counterTransaction = 0, counterBlock = 0, counterFilteredBlock = 0;
+        Sha256Hash lastBlock = Sha256Hash.ZERO_HASH;
+        for (InventoryItem item: items) {
+            if (item.type == InventoryItem.Type.Error) {
+                counterError++;
+            } else if (item.type == InventoryItem.Type.Transaction) {
+                counterTransaction++;
+            } else if (item.type == InventoryItem.Type.Block) {
+                counterBlock++;
+                lastBlock = item.hash;
+            } else if (item.type == InventoryItem.Type.FilteredBlock) {
+                counterFilteredBlock++;
+            }
+        }
+        return getMessageName() + ": " + items.size() + " items with " + counterBlock + " blocks, "
+        + counterFilteredBlock + " filtered blocks, " + counterTransaction + " transactions, "
+        + counterError + " errors, last hash in block list: " + lastBlock;
+    }
 }

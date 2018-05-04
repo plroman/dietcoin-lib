@@ -209,6 +209,14 @@ public class Block extends Message {
         this.utxoMerkleRoot = null;
     }
 
+    /**
+     * Re-constructs a block from a stored header and transactions.
+     * Used to send blocks after receiving a getdata.
+     */
+    public Block(NetworkParameters params, Block header, List<Transaction> transactions) throws ProtocolException {
+        this(params, header.version, header.prevBlockHash, header.merkleRoot, header.time,
+                header.difficultyTarget, header.nonce, transactions);
+    }
 
     /**
      * <p>A utility method that calculates how much new Bitcoin would be created by the block at the given height.

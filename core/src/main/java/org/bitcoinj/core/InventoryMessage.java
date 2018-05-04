@@ -39,7 +39,7 @@ public class InventoryMessage extends ListMessage {
         super(params, bytes);
     }
 
-    /** Creates a new inv message when replying to a getblocks message */
+    /** Creates a new inv message with blocks when replying to a getblocks message */
     public InventoryMessage(NetworkParameters params, List<Block> blocks) throws ProtocolException {
         super(params);
         for (Block block: blocks) {
@@ -80,5 +80,10 @@ public class InventoryMessage extends ListMessage {
         for (Transaction tx : txns)
             result.addTransaction(tx);
         return result;
+    }
+
+    @Override
+    protected String getMessageName() {
+        return "inv";
     }
 }
