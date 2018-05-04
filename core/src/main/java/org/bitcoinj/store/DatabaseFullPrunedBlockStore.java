@@ -827,6 +827,7 @@ public abstract class DatabaseFullPrunedBlockStore implements FullPrunedBlockSto
                 TransactionOutputChanges outChangesObject =
                         new TransactionOutputChanges(new ByteArrayInputStream(txOutChanges));
                 block = new StoredUndoableBlock(hash, outChangesObject);
+                log.warn("Reading from storage an old version of a StoredUndoableBlock containing a TransactionOutputChanges");
             }
             return block;
         } catch (SQLException ex) {

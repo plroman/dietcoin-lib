@@ -119,17 +119,11 @@ public class DietBlockChain extends AbstractBlockChain {
         return newBlock;
     }
 
+    @Deprecated
     @Override
     protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader,
             TransactionOutputChanges txOutputChanges, boolean inMainChain) throws BlockStoreException, VerificationException {
-        // TODO: handle txoutputchanges in stored shards?
-        StoredBlock newBlock = storedPrev.build(blockHeader);
-        blockStore.put(newBlock);
-        if (inMainChain) {
-            storedPrev.setNextBlockHash(blockHeader.getHash());
-            blockStore.put(storedPrev);
-        }
-        return newBlock;
+        throw new UnsupportedOperationException("Trying to store a block containing TransactionOutputChanges, not handled anymore.");
     }
 
     // Mostly copied from BlockChain

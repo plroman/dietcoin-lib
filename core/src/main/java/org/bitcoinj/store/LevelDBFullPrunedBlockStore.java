@@ -687,6 +687,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
                 TransactionOutputChanges outChangesObject = new TransactionOutputChanges(
                         new ByteArrayInputStream(txOutChanges));
                 block = new StoredUndoableBlock(hash, outChangesObject);
+                log.warn("Reading from storage an old version of a StoredUndoableBlock containing a TransactionOutputChanges");
             }
             if (instrument)
                 endMethod("getUndoBlock");

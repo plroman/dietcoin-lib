@@ -31,9 +31,16 @@ public class StoredUndoableBlock {
     Sha256Hash blockHash;
     
     // Only one of either txOutChanges or transactions will be set
+    @Deprecated
     private TransactionOutputChanges txOutChanges;
     private List<Transaction> transactions;
     
+    /**
+     * Still allowed for backward compatibility, they can be read from the storage
+     * layer but not stored in this format. Prefer to store the transactions as is
+     * than storing a TransactionOutputChanges.
+     */
+    @Deprecated
     public StoredUndoableBlock(Sha256Hash hash, TransactionOutputChanges txOutChanges) {
         this.blockHash = hash;
         this.transactions = null;
@@ -50,6 +57,7 @@ public class StoredUndoableBlock {
      * Get the transaction output changes if they have been calculated, otherwise null.
      * Only one of this and getTransactions() will return a non-null value.
      */
+    @Deprecated
     public TransactionOutputChanges getTxOutChanges() {
         return txOutChanges;
     }

@@ -319,6 +319,7 @@ public abstract class AbstractBlockChain {
      * @param inMainChain Boolean to specify if the nextBlockHash of the prevBlock should be updated
      * @return the newly created {@link StoredBlock}
      */
+    @Deprecated
     protected abstract StoredBlock addToBlockStore(StoredBlock storedPrev, Block header,
                                                    @Nullable TransactionOutputChanges txOutputChanges, boolean inMainChain)
             throws BlockStoreException, VerificationException;
@@ -429,6 +430,7 @@ public abstract class AbstractBlockChain {
      * @throws BlockStoreException if the block store had an underlying error.
      * @return The full set of all changes made to the set of open transaction outputs.
      */
+    // TODO DTC: the returned TransactionOutputChanges isn't used anymore, refactor?
     protected abstract TransactionOutputChanges connectTransactions(int height, Block block) throws VerificationException, BlockStoreException;
 
     /**
@@ -440,6 +442,7 @@ public abstract class AbstractBlockChain {
      * @throws BlockStoreException if the block store had an underlying error or newBlock does not exist in the block store at all.
      * @return The full set of all changes made to the set of open transaction outputs.
      */
+    // TODO DTC: the returned TransactionOutputChanges isn't used anymore, refactor?
     protected abstract TransactionOutputChanges connectTransactions(StoredBlock newBlock) throws VerificationException, BlockStoreException, PrunedException;    
     
     // filteredTxHashList contains all transactions, filteredTxn just a subset
@@ -577,7 +580,6 @@ public abstract class AbstractBlockChain {
             }
 
             // This block connects to the best known block, it is a normal continuation of the system.
-            TransactionOutputChanges txOutChanges = null;
             if (shouldVerifyTransactions())
                 connectTransactions(storedPrev.getHeight() + 1, block);
             StoredBlock newStoredBlock = addToBlockStore(storedPrev, block);

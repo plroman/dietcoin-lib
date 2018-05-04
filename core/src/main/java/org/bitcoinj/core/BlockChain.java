@@ -82,16 +82,11 @@ public class BlockChain extends AbstractBlockChain {
         this(Context.getOrCreate(params), wallets, blockStore);
     }
 
+    @Deprecated
     @Override
     protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader, TransactionOutputChanges txOutChanges, boolean inMainChain)
             throws BlockStoreException, VerificationException {
-        StoredBlock newBlock = storedPrev.build(blockHeader);
-        blockStore.put(newBlock);
-        if (inMainChain) {
-            storedPrev.setNextBlockHash(blockHeader.getHash());
-            blockStore.put(storedPrev);
-        }
-        return newBlock;
+        throw new UnsupportedOperationException("Trying to store a block containing TransactionOutputChanges, not handled anymore.");
     }
     
     @Override
