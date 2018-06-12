@@ -109,7 +109,8 @@ public class Peer extends PeerSocketHandler {
     @GuardedBy("lock") private boolean downloadBlockBodies = true;
     // Whether to request filtered blocks instead of full blocks if the protocol version allows for them.
     @GuardedBy("lock") private boolean useFilteredBlocks = false;
-    // The current Bloom filter set on the connection, used to tell the remote peer what transactions to send us.
+    // The current Bloom filter set on the connection, used to tell the remote peer what transactions to send us if this
+    // instance is an SPV node, and it is used to store the remote bloom filter if this is a full node instance.
     private volatile BloomFilter vBloomFilter;
     // The last filtered block we received, we're waiting to fill it out with transactions.
     private FilteredBlock currentFilteredBlock = null;
@@ -529,6 +530,12 @@ public class Peer extends PeerSocketHandler {
             processVersionMessage((VersionMessage) m);
         } else if (m instanceof VersionAck) {
             processVersionAck((VersionAck) m);
+        } else if (m instanceof BloomFilterClearMessage) {
+            processFilterClear((BloomFilterClearMessage) m);
+        } else if (m instanceof BloomFilter) {
+            // BloomFilter aka filterload message
+            processFilterLoad((BloomFilter) m);
+            // TODO DTC: implement filteradd as well?
         } else if (m instanceof UTXOsMessage) {
             processUTXOMessage((UTXOsMessage) m);
         } else if (m instanceof UTXOShardsMessage) {
@@ -696,7 +703,7 @@ public class Peer extends PeerSocketHandler {
         // This method can run if a peer just randomly sends us a "headers" message (should never happen), or more
         // likely when we've requested them as part of chain download using fast catchup. We need to add each block to
         // the chain if it pre-dates the fast catchup time. If we go past it, we can stop processing the headers and
-        // request the full blocks from that point on instead.
+        // request the filtered/full blocks from that point on instead.
         boolean downloadBlockBodies;
         long fastCatchupTimeSecs;
 
@@ -872,24 +879,35 @@ public class Peer extends PeerSocketHandler {
                     log.warn("{}: Received an ansupported getdata on a transaction: {}", getAddress(), item.hash);
                     itemsNotFound.add(item);
                     continue;
-                } else if (item.type == InventoryItem.Type.Block) {
+                } else if (item.type == InventoryItem.Type.Block || item.type == InventoryItem.Type.FilteredBlock) {
                     try {
-                        StoredBlock storedBlock = blockChain.getBlockStore().get(item.hash);
+                        StoredBlock storedBlock = store.get(item.hash);
                         StoredUndoableBlock blockWithTx = store.getUndoBlock(item.hash);
-                        if (storedBlock != null && blockWithTx != null) {
-                            Block block = new Block(params, storedBlock.getHeader().cloneAsHeader(), blockWithTx.getTransactions());
-                            sendMessage(block);
-                            sentBlocks = true;
+                        if (storedBlock == null || blockWithTx == null) {
+                            itemsNotFound.add(item);
                         }
+                        Block block = new Block(params, storedBlock.getHeader().cloneAsHeader(), blockWithTx.getTransactions());
+
+                        if (item.type == InventoryItem.Type.Block) {
+                            sendMessage(block);
+                        } else {
+                            // Cannot send a filtered block without a filter
+                            if (vBloomFilter == null) {
+                                itemsNotFound.add(item);
+                            }
+                            FilteredBlock fBlock = vBloomFilter.applyAndUpdate(block);
+                            sendMessage(fBlock);
+                            for (Transaction tx : fBlock.getAssociatedTransactions().values()) {
+                                sendMessage(tx);
+                            }
+                        }
+
+                        sentBlocks = true;
                     } catch (BlockStoreException e) {
                         itemsNotFound.add(item);
                         log.warn("{}: Replying to a getdata with a notfound after failing to load block: {}", getAddress(), item.hash);
                         log.warn(e.getMessage());
                     }
-                } else if (item.type == InventoryItem.Type.FilteredBlock) {
-                    // TODO DTC: implement in pair with the bloom filters
-                    itemsNotFound.add(item);
-                    throw new UnsupportedOperationException("getdata on a filteredblock not yet handled");
                 }
             }
         } finally {
@@ -1439,6 +1457,24 @@ public class Peer extends PeerSocketHandler {
 
         if (pingAfterGetData)
             sendMessage(new Ping((long) (Math.random() * Long.MAX_VALUE)));
+    }
+
+    protected void processFilterClear(BloomFilterClearMessage m) {
+        if (!isServer) {
+            log.warn("{}: Received unhandled filterclear message because we are not a full node: {}", getAddress(), m);
+            return;
+        }
+        log.info("{}: Received filterclear message, bloom filter zeroed", getAddress());
+        vBloomFilter = null;
+    }
+
+    protected void processFilterLoad(BloomFilter m) {
+        if (!isServer) {
+            log.warn("{}: Received unhandled filterload message because we are not a full node: {}", getAddress(), m);
+            return;
+        }
+        log.info("{}: Received filterload message: {}", getAddress(), m);
+        vBloomFilter = m;
     }
 
     /**

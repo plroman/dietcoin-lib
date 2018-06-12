@@ -66,6 +66,7 @@ public class BitcoinSerializer extends MessageSerializer {
         names.put(GetHeadersMessage.class, "getheaders");
         names.put(GetAddrMessage.class, "getaddr");
         names.put(HeadersMessage.class, "headers");
+        names.put(BloomFilter.class, "filterclear");
         names.put(BloomFilter.class, "filterload");
         names.put(FilteredBlock.class, "merkleblock");
         names.put(NotFoundMessage.class, "notfound");
@@ -219,6 +220,8 @@ public class BitcoinSerializer extends MessageSerializer {
             return new HeadersMessage(params, payloadBytes);
         } else if (command.equals("alert")) {
             return makeAlertMessage(payloadBytes);
+        } else if (command.equals("filterclear")) {
+            return new BloomFilterClearMessage();
         } else if (command.equals("filterload")) {
             return makeBloomFilter(payloadBytes);
         } else if (command.equals("notfound")) {
