@@ -71,7 +71,7 @@ public class GetBlocksMessage extends Message {
 
     @Override
     public String toString() {
-        return "getblocks: " + Utils.join(locator);
+        return "getblocks: " + locator.size() + " locators, stop hash: " + stopHash;
     }
 
     @Override

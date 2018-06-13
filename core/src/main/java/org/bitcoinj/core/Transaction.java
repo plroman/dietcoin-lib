@@ -643,7 +643,7 @@ public class Transaction extends ChildMessage {
      */
     public String toString(@Nullable AbstractBlockChain chain) {
         StringBuilder s = new StringBuilder();
-        s.append("  ").append(getHashAsString()).append('\n');
+        s.append(" tx ").append(getHashAsString()).append('\n');
         if (updatedAt != null)
             s.append("  updated: ").append(Utils.dateTimeFormat(updatedAt)).append('\n');
         if (version != 1)

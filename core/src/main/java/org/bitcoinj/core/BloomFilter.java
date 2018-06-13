@@ -129,7 +129,7 @@ public class BloomFilter extends Message {
 
     @Override
     public String toString() {
-        return "Bloom Filter of size " + data.length + " with " + hashFuncs + " hash functions.";
+        return "Bloom Filter of size " + data.length + " with " + hashFuncs + " hash functions, data.hashcode(): " + data.toString().hashCode();
     }
 
     @Override

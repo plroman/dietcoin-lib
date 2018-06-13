@@ -97,4 +97,10 @@ public class HeadersMessage extends Message {
     public List<Block> getBlockHeaders() {
         return blockHeaders;
     }
+
+    @Override
+    public String toString() {
+        String lastHash = (blockHeaders.size() > 0) ? blockHeaders.get(blockHeaders.size()-1).getHashAsString() : "null";
+        return "headers: " + blockHeaders.size() + " headers, last hash in list: " + lastHash;
+    }
 }
