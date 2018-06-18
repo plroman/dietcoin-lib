@@ -1,196 +1,247 @@
-/*
- * Copyright 2013 Google Inc.
- * Copyright 2014 Andreas Schildbach
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *    http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-
 package org.bitcoinj.examples;
 
-import static com.google.common.base.Preconditions.checkNotNull;
-
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
-import java.io.IOException;
-import java.util.Properties;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
 
 import org.bitcoinj.core.Address;
+import org.bitcoinj.core.Block;
 import org.bitcoinj.core.BlockChain;
-import org.bitcoinj.core.Coin;
 import org.bitcoinj.core.Context;
-import org.bitcoinj.core.InsufficientMoneyException;
+import org.bitcoinj.core.FullPrunedBlockChain;
+import org.bitcoinj.core.Message;
 import org.bitcoinj.core.NetworkParameters;
+import org.bitcoinj.core.Peer;
 import org.bitcoinj.core.PeerAddress;
 import org.bitcoinj.core.PeerGroup;
-import org.bitcoinj.core.Transaction;
-import org.bitcoinj.core.TransactionConfidence;
-import org.bitcoinj.crypto.KeyCrypterException;
-import org.bitcoinj.kits.WalletAppKit;
+import org.bitcoinj.core.StoredBlock;
+import org.bitcoinj.core.VerificationException;
+import org.bitcoinj.core.listeners.NewBestBlockListener;
+import org.bitcoinj.core.listeners.PeerConnectedEventListener;
+import org.bitcoinj.core.listeners.PeerDisconnectedEventListener;
+import org.bitcoinj.core.listeners.PreMessageReceivedEventListener;
+import org.bitcoinj.net.NioServer;
+import org.bitcoinj.net.StreamConnection;
+import org.bitcoinj.net.StreamConnectionFactory;
 import org.bitcoinj.params.MainNetParams;
 import org.bitcoinj.store.BlockStore;
-import org.bitcoinj.store.MemoryBlockStore;
+import org.bitcoinj.store.BlockStoreException;
+import org.bitcoinj.store.FullPrunedBlockStore;
+import org.bitcoinj.store.LevelDBBlockStore;
+import org.bitcoinj.store.LevelDBFullPrunedBlockStore;
 import org.bitcoinj.utils.BriefLogFormatter;
+import org.bitcoinj.utils.Threading;
+import org.bitcoinj.wallet.DeterministicSeed;
 import org.bitcoinj.wallet.Wallet;
-import org.bitcoinj.wallet.listeners.WalletCoinsReceivedEventListener;
 
-import com.google.common.util.concurrent.FutureCallback;
-import com.google.common.util.concurrent.Futures;
-import com.google.common.util.concurrent.MoreExecutors;
-
-/**
- * ForwardingService demonstrates basic usage of the library. It sits on the network and when it receives coins, simply
- * sends them onwards to an address given on the command line.
- */
 public class DietExample {
-	private static final String PAR_ADDRSEEDS = "addrSeeds";
-	private static final String PAR_WALLETADDRESS = "walletAddress";
-	private static Address forwardingAddress;
-	private static WalletAppKit kit;
+    public static final String remoteAddress = "FILLME";
+    public static final String leveldbNameSrv = "srv_fullpruned";
+    public static final int numberBlocksInBaseSrv = 130000;
+    public static final String keysFile = "debug_keys.bin";
+    public static final String fixedSeed = "dietcoin exp seed";
 
-	private static Properties prop;
+    public static void init_leveldb_srv() throws Exception {
+        NetworkParameters params = MainNetParams.get();
+        Context context = Context.getOrCreate(params);
+        FullPrunedBlockStore store = new LevelDBFullPrunedBlockStore(params, leveldbNameSrv, Integer.MAX_VALUE);
+        FullPrunedBlockChain chain = new FullPrunedBlockChain(context, store);
+        PeerGroup group = new PeerGroup(context, chain);
+        Wallet wallet = new Wallet(params);
 
-	public static void main(String[] args) throws Exception {
-		// This line makes the log output more compact and easily read, especially when using the JDK log adapter.
-		BriefLogFormatter.init();
+        group.addWallet(wallet);
+        group.setConnectTimeoutMillis(10*1000);
+        group.disablePeerDiscovery();
+        group.setPeerDiscoveryTimeoutMillis(0);
+        group.setMaxPeersToDiscoverCount(0);
+        group.setMaxConnections(5);
 
-		if (args.length < 1) {
-			System.err.println("Usage: <property file>");
-			return;
-		}
+        chain.addNewBestBlockListener(new NewBestBlockListener() {
+            @Override
+            public void notifyNewBestBlock(StoredBlock block) throws VerificationException {
+                if (block.getHeight() % 5000 == 0) {
+                    System.out.println("=== new block height: " + block.getHeight());
+                }
+                if (block.getHeight() >= numberBlocksInBaseSrv) {
+                    System.out.println("=== stop at chain size: " + block.getHeight());
+                    group.stop();
+                    try {
+                        store.close();
+                    } catch (BlockStoreException e) {
+                        e.printStackTrace();
+                    }
+                    // Otherwise we're stuck with the DownloadProgressTracker waiting for the full chain
+                    // to download in group.downloadBlockChain()
+                    System.exit(0);
+                }
+            }
+        });
+        group.addPreMessageReceivedEventListener(Threading.SAME_THREAD, new PreMessageReceivedEventListener() {
+            @Override
+            public Message onPreMessageReceived(Peer peer, Message m) {
+                if (!(m instanceof Block))
+                    System.out.println("--- RECV srv: " + m);
+                return m;
+            }
+        });
 
-		// Load properties
-		File f = new File(args[0]);
-		if (!f.exists() || !f.isFile()) {
-			System.err.println("Error: this file doesn't exist or is not regular: " + args[0]);
-			System.exit(2);
-		}
-		prop = new Properties();
-		try {
-			prop.load(new FileInputStream(f));
-		} catch (FileNotFoundException e) {
-			e.printStackTrace();
-		} catch (IOException e) {
-			e.printStackTrace();
-		}
+        group.start();
+        group.connectTo(new InetSocketAddress(remoteAddress, 8333));
+        group.waitForPeers(1).get();
+        group.downloadBlockChain();
+    }
 
-		// Init empty storage and neighborhood
-		NetworkParameters params = MainNetParams.get();
-		Context context = Context.getOrCreate(params);
-		BlockStore store = new MemoryBlockStore(params);
-		BlockChain chain = new BlockChain(context, store);
-		PeerGroup group = new PeerGroup(context, chain);
+    public static void init_keys() throws Exception {
+        NetworkParameters params = MainNetParams.get();
+        Wallet wallet = Wallet.fromSeed(params, new DeterministicSeed(fixedSeed.getBytes(), new ArrayList<>(), 0));
+        System.out.println(wallet.getWatchingKey().toString());
 
-		// Disable peer discovery, we want to control the environment
-		group.setMaxPeersToDiscoverCount(0);
+        // These addresses have tx linked to them in the firsts 130k blocks, use blockchain.info to see them
+        wallet.addWatchedAddress(Address.fromBase58(params, "1zXzDGhCaQKwwswB8WzqEvtyg6AbcZBTM"), 0);
+        wallet.addWatchedAddress(Address.fromBase58(params, "1KKQHhasw82cjLidcrEFmcXavtXcja3qdH"), 0);
+        wallet.saveToFile(new File(keysFile));
+        System.out.println("Wrote keys to file:" + keysFile);
 
-		// Connect to IPs given in the config file
-		for (String addr: prop.getProperty(PAR_ADDRSEEDS).split(",")) {
-			String[] split = addr.trim().split(" ");
-			String host = split[0];
-			int port = MainNetParams.get().getPort();
-			if (split.length == 2) {
-				port = Integer.parseInt(split[1]);
-			}
+        // TODO DTC: debug deterministic bloom filter and receiving tx where the key sends money
+//        Wallet wallet2 = Wallet.loadFromFile(new File(keysFile));
+//        System.out.println("BLOOM2: " + wallet2.getBloomFilter(0.05, 0L));
+//        System.out.println("BLOOM: " + wallet.getBloomFilter(0.05, 0L));
+//        System.out.println("BLOOM: " + wallet.getBloomFilter(0.05, 0L));
+    }
 
-			PeerAddress peerAddress = new PeerAddress(host, port);
-			group.addAddress(peerAddress);
-			System.out.println("Connecting to " + peerAddress);
-		}
-		
+    public static void main(String[] args) throws Exception {
+        if ("FILLME".equals(remoteAddress)) {
+            System.out.println("The class variable remoteAddress must point to a bitcoin full node. Exiting.");
+            return;
+        }
+        BriefLogFormatter.init();
 
-		String filePrefix = "test";
+        /**
+         *  Used to create the server storage for tests
+         */
+        init_leveldb_srv();
+        System.out.println("Proxy leveldb initialized, you can use it to test your client now");
+        if (true) return;
 
-		System.exit(0);
+        /**
+         * Init the watched keys
+         */
+        init_keys();
+        System.out.println("Key initialized, you can use it to test your client now");
+        if (true) return;
+
+        /**
+         * server
+         */
+        NetworkParameters paramsSrv = MainNetParams.get();
+        Context contextSrv = Context.getOrCreate(paramsSrv);
+        FullPrunedBlockStore storeSrv = new LevelDBFullPrunedBlockStore(paramsSrv, leveldbNameSrv, Integer.MAX_VALUE);
+        FullPrunedBlockChain chainSrv = new FullPrunedBlockChain(contextSrv, storeSrv);
+
+        NioServer server = new NioServer(new StreamConnectionFactory() {
+            Peer remoteClient = null;
+
+            @Override
+            public StreamConnection getNewConnection(InetAddress inetAddress, int port) {
+                remoteClient = new Peer(paramsSrv, chainSrv, new PeerAddress(inetAddress, port), "DTC server", "0.1", true);
+                remoteClient.addConnectedEventListener(Threading.SAME_THREAD, new PeerConnectedEventListener() {
+                    @Override
+                    public void onPeerConnected(Peer peer, int peerCount) {
+                        System.out.println("--- srv: connection from " + peer);
+                    }
+                });
+                remoteClient.addDisconnectedEventListener(Threading.SAME_THREAD, new PeerDisconnectedEventListener() {
+                    @Override
+                    public void onPeerDisconnected(Peer peer, int peerCount) {
+                        System.out.println("--- srv: disconnection from " + peer);
+                    }
+                });
+//                remoteClient.addPreMessageReceivedEventListener(Threading.SAME_THREAD, new PreMessageReceivedEventListener() {
+//                    @Override
+//                    public Message onPreMessageReceived(Peer peer, Message m) {
+////                        System.out.println("--- srv: received msg from " + peer + ": " + m);
+//                        System.out.println("=== SEND msg: " + m);
+//                        return m;
+//                    }
+//                });
+                return remoteClient;
+            }
+        }, new InetSocketAddress("127.0.0.1", 4243));
+        server.startAsync();
+        server.awaitRunning();
 
 
-		// Parse the address given as the first parameter.
-		forwardingAddress = Address.fromBase58(params, prop.getProperty(PAR_WALLETADDRESS));
-		//        forwardingAddress = null;
+        /**
+         * client
+         */
+        NetworkParameters params = MainNetParams.get();
+        Context context = Context.getOrCreate(params);
+        BlockStore store = new LevelDBBlockStore(context, new File("cli_header"));
+        BlockChain chain = new BlockChain(context, store);
+//        FullPrunedBlockStore store = new LevelDBFullPrunedBlockStore(params, "cli_fullpruned", Integer.MAX_VALUE);
+//        FullPrunedBlockChain chain = new FullPrunedBlockChain(context, store);
+        PeerGroup group = new PeerGroup(context, chain);
+        Wallet wallet = Wallet.loadFromFile(new File(keysFile));
 
-		// Start up a basic app using a class that automates some boilerplate.
-		kit = new WalletAppKit(params, new File("."), filePrefix);
+        group.addWallet(wallet);
+        if (chain.getClass().equals(BlockChain.class) || chain.getClass().equals(DietBlockChain.class)) {
+            // For SPV, prevent downloading filtered blocks before this catchup time
+            group.setFastCatchupTimeSecs(0);
+        }
+        group.setConnectTimeoutMillis(10*1000);
+        group.disablePeerDiscovery();
+        group.setPeerDiscoveryTimeoutMillis(0);
+        group.setMaxPeersToDiscoverCount(0);
+        group.setMaxConnections(5);
+        group.setUserAgent("DTC client", "0.1");
 
-		// Download the block chain and wait until it's done.
-		System.out.println("===== Start async");
-		kit.startAsync();
-		kit.awaitRunning();
-		System.out.println("===== Waiting");
+        group.addPreMessageReceivedEventListener(Threading.SAME_THREAD, new PreMessageReceivedEventListener() {
+            @Override
+            public Message onPreMessageReceived(Peer peer, Message m) {
+                System.out.println("=== RECV cli: " + m);
+                return m;
+            }
+        });
 
-		System.exit(0);
+        chain.addNewBestBlockListener(new NewBestBlockListener() {
+            @Override
+            public void notifyNewBestBlock(StoredBlock block) throws VerificationException {
+                if (block.getHeight() % 5000 == 0) {
+                    System.out.println("=== new block height: " + block.getHeight());
+                }
+                if (block.getHeight() >= numberBlocksInBaseSrv) {
+                    System.out.println("=== stop at chain size: " + block.getHeight());
+                    group.stop();
+                    try {
+                        store.close();
+                    } catch (BlockStoreException e) {
+                        e.printStackTrace();
+                    }
+                    // Otherwise we're stuck with the DownloadProgressTracker waiting for the full chain
+                    // to download in group.downloadBlockChain()
+                    System.exit(0);
+                }
+            }
+        });
 
-		// We want to know when we receive money.
-		kit.wallet().addCoinsReceivedEventListener(new WalletCoinsReceivedEventListener() {
-			@Override
-			public void onCoinsReceived(Wallet w, Transaction tx, Coin prevBalance, Coin newBalance) {
-				// Runs in the dedicated "user thread" (see bitcoinj docs for more info on this).
-				//
-				// The transaction "tx" can either be pending, or included into a block (we didn't see the broadcast).
-				Coin value = tx.getValueSentToMe(w);
-				System.out.println("Received tx for " + value.toFriendlyString() + ": " + tx);
-				System.out.println("Transaction will be forwarded after it confirms.");
-				// Wait until it's made it into the block chain (may run immediately if it's already there).
-				//
-				// For this dummy app of course, we could just forward the unconfirmed transaction. If it were
-				// to be double spent, no harm done. Wallet.allowSpendingUnconfirmedTransactions() would have to
-				// be called in onSetupCompleted() above. But we don't do that here to demonstrate the more common
-				// case of waiting for a block.
-				Futures.addCallback(tx.getConfidence().getDepthFuture(1), new FutureCallback<TransactionConfidence>() {
-					@Override
-					public void onSuccess(TransactionConfidence result) {
-						forwardCoins(tx);
-					}
 
-					@Override
-					public void onFailure(Throwable t) {
-						// This kind of future can't fail, just rethrow in case something weird happens.
-						throw new RuntimeException(t);
-					}
-				});
-			}
-		});
+        group.start();
+        Peer remoteSrv = group.connectTo(new InetSocketAddress("127.0.0.1", 4243));
+//        Peer remoteSrv = group.connectTo(new InetSocketAddress(remoteAddress, 8333));
+        System.out.println("--- cli: remote server is: " + remoteSrv);
 
-		Address sendToAddress = kit.wallet().currentReceiveKey().toAddress(params);
-		System.out.println("Send coins to: " + sendToAddress);
-		System.out.println("Waiting for coins to arrive. Press Ctrl-C to quit.");
+        System.out.println("*** sleeping 1s");
+        Thread.sleep(1000);
 
-		try {
-			Thread.sleep(Long.MAX_VALUE);
-		} catch (InterruptedException ignored) {}
-	}
+        System.out.println("--- cli: starting download");
+        group.downloadBlockChain();
 
-	private static void forwardCoins(Transaction tx) {
-		try {
-			Coin value = tx.getValueSentToMe(kit.wallet());
-			System.out.println("Forwarding " + value.toFriendlyString());
-			// Now send the coins back! Send with a small fee attached to ensure rapid confirmation.
-			final Coin amountToSend = value.subtract(Transaction.REFERENCE_DEFAULT_MIN_TX_FEE);
-			final Wallet.SendResult sendResult = kit.wallet().sendCoins(kit.peerGroup(), forwardingAddress, amountToSend);
-			checkNotNull(sendResult);  // We should never try to send more coins than we have!
-			System.out.println("Sending ...");
-			// Register a callback that is invoked when the transaction has propagated across the network.
-			// This shows a second style of registering ListenableFuture callbacks, it works when you don't
-			// need access to the object the future returns.
-			sendResult.broadcastComplete.addListener(new Runnable() {
-				@Override
-				public void run() {
-					// The wallet has changed now, it'll get auto saved shortly or when the app shuts down.
-					System.out.println("Sent coins onwards! Transaction hash is " + sendResult.tx.getHashAsString());
-				}
-			}, MoreExecutors.sameThreadExecutor());
-		} catch (KeyCrypterException | InsufficientMoneyException e) {
-			// We don't use encrypted wallets in this example - can never happen.
-			throw new RuntimeException(e);
-		}
-	}
+        group.stop();
+        store.close();
+
+        server.stopAsync();
+        server.awaitTerminated();
+        storeSrv.close();
+    }
 }
