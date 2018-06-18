@@ -2,7 +2,7 @@ package dietcoin;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -85,7 +85,7 @@ public class UTXOShardsMessage extends Message {
             long nbShards = readUint32();
             shards = factoryListUTXOShardEmpty();
             for (int i = 0; i < nbShards; i++) {
-                BigInteger key = new BigInteger(1, Utils.reverseBytes(readBytes(32)));
+                ByteBuffer key = ByteBuffer.wrap(Utils.reverseBytes(readBytes(32)));
                 Sha256Hash creationDate = readHash();
                 int nbUTXOs = (int) readUint32();
 
@@ -111,8 +111,9 @@ public class UTXOShardsMessage extends Message {
                 }
                 concatenatedUtxos.flush();
 
+                // TODO DTC: check shard hash
                 Sha256Hash shardHash = Sha256Hash.wrapReversed(concatenatedUtxos.toByteArray());
-                shards.add(new UTXOShard(key, creationDate, utxos, shardHash));
+                shards.add(new UTXOShard(key, creationDate, utxos));
             }
 
             // Parse the partial merkle tree, based on PartialMerkleTree.parse()

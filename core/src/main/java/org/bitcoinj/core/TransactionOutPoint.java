@@ -23,6 +23,7 @@ import org.bitcoinj.wallet.*;
 
 import javax.annotation.*;
 import java.io.*;
+import java.nio.ByteBuffer;
 
 import static com.google.common.base.Preconditions.*;
 
@@ -31,7 +32,7 @@ import static com.google.common.base.Preconditions.*;
  * 
  * <p>Instances of this class are not safe for use by multiple threads.</p>
  */
-public class TransactionOutPoint extends ChildMessage {
+public class TransactionOutPoint extends ChildMessage implements Comparable<TransactionOutPoint> {
 
     static final int MESSAGE_LENGTH = 36;
 
@@ -66,12 +67,24 @@ public class TransactionOutPoint extends ChildMessage {
         length = MESSAGE_LENGTH;
     }
 
+    public TransactionOutPoint(NetworkParameters params, InputStream in) throws IOException {
+        super(params);
+        byte[] hashBytes = new byte[Sha256Hash.LENGTH];
+        if (in.read(hashBytes) != Sha256Hash.LENGTH)
+            throw new EOFException();
+        hash = Sha256Hash.wrap(hashBytes);
+
+        byte[] indexBytes = new byte[4];
+        if (in.read(indexBytes) != 4)
+            throw new EOFException();
+        index = Utils.readUint32(indexBytes, 0);
+    }
+
     public TransactionOutPoint(NetworkParameters params, TransactionOutput connectedOutput) {
         this(params, connectedOutput.getIndex(), connectedOutput.getParentTransactionHash());
         this.connectedOutput = connectedOutput;
     }
 
-    /**
     /**
      * Deserializes the message. This is usually part of a transaction message.
      */
@@ -198,7 +211,7 @@ public class TransactionOutPoint extends ChildMessage {
     public long getIndex() {
         return index;
     }
-    
+
     public void setIndex(long index) {
         this.index = index;
     }
@@ -214,5 +227,19 @@ public class TransactionOutPoint extends ChildMessage {
     @Override
     public int hashCode() {
         return Objects.hashCode(getIndex(), getHash());
+    }
+
+    public void serializeToStream(OutputStream out) throws IOException {
+        out.write(hash.getBytes());
+        Utils.uint32ToByteStreamLE(index, out);
+    }
+
+    @Override
+    public int compareTo(TransactionOutPoint o) {
+        int result = hash.compareTo(o.hash);
+        if (result != 0) {
+            return result;
+        }
+        return Long.compare(index, o.index);
     }
 }

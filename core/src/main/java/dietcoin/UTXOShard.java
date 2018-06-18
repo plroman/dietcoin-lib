@@ -1,49 +1,162 @@
 package dietcoin;
 
-import java.math.BigInteger;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.util.Collection;
+import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 
-import javax.annotation.Nullable;
-
+import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.core.Sha256Hash;
-import org.bitcoinj.core.Transaction;
 import org.bitcoinj.core.TransactionOutPoint;
 import org.bitcoinj.core.UTXO;
 import org.bitcoinj.core.Utils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class UTXOShard {
-    public static final int LENGTH_REQUEST = 32+32; // Only key and creationDate, utxos is empty
+    public static final int LENGTH_REQUEST = 32 + 32; // Only key and creationDate, utxos is empty
 
-    private static byte[] keyMask;
+    private static final Logger log = LoggerFactory.getLogger(LevelDBShardedBlockStore.class);
 
-    private BigInteger key;
+    private ByteBuffer key;
     private Sha256Hash creationDate;
-    @Nullable private Map<TransactionOutPoint, UTXO> utxos;
-    @Nullable private Sha256Hash hash;
+    // TODO DTC: could maybe replace TreeMap with HashMap and sort only when serializing
+    // but the copy-then-sorting overhead on the entire map might be bigger than sorting
+    // when putting/removing items as is done now
+    private Map<TransactionOutPoint, UTXO> utxos;
+    private Sha256Hash hash;
+    private boolean hashToDate;
 
-    // Used to create a request
-    public UTXOShard(BigInteger key, Sha256Hash creationDate) {
-        this(key, creationDate, null, null);
+    /**
+     *  Used to create a shard request to another node.
+     */
+    public UTXOShard(ByteBuffer key, Sha256Hash creationDate) {
+        this(key, creationDate, new TreeMap<>());
     }
 
-    // Used when receiving a shard from a peer
-    public UTXOShard(BigInteger key, Sha256Hash creationDate, Map<TransactionOutPoint, UTXO> utxos, Sha256Hash shardHash) {
+    public UTXOShard(ByteBuffer key, Sha256Hash creationDate, Map<TransactionOutPoint, UTXO> utxos) {
         this.key = key;
         this.creationDate = creationDate;
-        this.utxos = utxos;
-        this.hash = shardHash;
+        this.utxos = new TreeMap<TransactionOutPoint, UTXO>(utxos);
+        this.hashToDate = false;
+        try {
+            updateHash();
+        } catch (IOException e) {
+            log.error("Error computing shard hash of key " + key.array() + ": ", e);
+        }
     }
 
-    // Two shards are equal if they have the same key and are generated from the same block hash
+    public UTXOShard(NetworkParameters params, InputStream in) throws IOException {
+        byte[] hashBytes = new byte[Sha256Hash.LENGTH];
+        if (in.read(hashBytes) != Sha256Hash.LENGTH)
+            throw new EOFException();
+        this.hash = Sha256Hash.wrap(hashBytes);
+
+        byte[] keyBytes = new byte[Sha256Hash.LENGTH];
+        if (in.read(keyBytes) != Sha256Hash.LENGTH)
+            throw new EOFException();
+        this.key = ByteBuffer.wrap(keyBytes);
+
+        byte[] creationDateBytes = new byte[Sha256Hash.LENGTH];
+        if (in.read(creationDateBytes) != Sha256Hash.LENGTH)
+            throw new EOFException();
+        this.creationDate = Sha256Hash.wrap(creationDateBytes);
+
+        byte[] mapSizeBytes = new byte[4];
+        if (in.read(mapSizeBytes) != 4)
+            throw new EOFException();
+        int mapSize = (int) Utils.readUint32(mapSizeBytes, 0);
+
+        this.utxos = new TreeMap<>();
+        for (int i = 0; i < mapSize; i++) {
+            TransactionOutPoint outpoint = new TransactionOutPoint(params, in);
+            UTXO utxo = new UTXO(in);
+            this.utxos.put(outpoint, utxo);
+        }
+
+        // Optional: check consistency of the shard wrt its hash
+        // Sha256Hash builtHash = computeHash();
+        // if (!this.hash.equals(builtHash)) {
+        //     throw new IOException("Inconsistent state, the read shard hash is different from the built shard hash.");
+        // }
+    }
+
+    public void serializeToStream(OutputStream out) throws IOException {
+        updateHash();
+        out.write(hash.getBytes());
+        serializeToStreamWithoutHash(out);
+    }
+
+    private void serializeToStreamWithoutHash(OutputStream out) throws IOException {
+        out.write(key.array());
+        out.write(creationDate.getBytes());
+        Utils.uint32ToByteStreamLE(utxos.size(), out);
+        for (TransactionOutPoint outpoint : utxos.keySet()) {
+            UTXO utxo = utxos.get(outpoint);
+            outpoint.serializeToStream(out);
+            utxo.serializeToStream(out);
+        }
+    }
+
+    /**
+     * Computes the shard hash only when needed.
+     */
+    private void updateHash() throws IOException {
+        if (!hashToDate) {
+            hash = computeHash();
+            hashToDate = true;
+        }
+    }
+
+    /**
+     * Computes the hash of the serialized shard.
+     * hash = sha256(sha256( serialized(key, creation date, utxos) ))
+     * @return The computed hash
+     * @throws IOException
+     */
+    private Sha256Hash computeHash() throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        serializeToStreamWithoutHash(bos);
+        return Sha256Hash.twiceOf(bos.toByteArray());
+    }
+
+    /**
+     *  Two shards are equal if they have the same key and are generated from the same block hash (creation date)
+     */
     @Override
     public boolean equals(Object obj) {
         if (this == obj) return true;
         if (obj == null || getClass() != obj.getClass()) return false;
         UTXOShard cast = (UTXOShard) obj;
-        return key.equals(cast.key)	&& creationDate.equals(cast.creationDate);
+        return key.equals(cast.key) && creationDate.equals(cast.creationDate);
     }
 
-    public BigInteger getKey() {
+    @Override
+    public String toString() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("UTXO shard hash: ").append(getHash());
+        sb.append(", utxos: ").append(getUtxosCount());
+
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            for (UTXO utxo : getAllUTXOs()) {
+                utxo.serializeToStream(bos);
+            }
+            double size = bos.toByteArray().length / 1024.0;
+            sb.append(", size: ").append(String.format(Locale.US, "%.3f", size)).append(" KiB");
+        } catch (IOException e) {
+            log.error("Error serializing a UTXO shard, key: " + key.array(), e);
+        }
+        return sb.toString();
+    }
+
+    public ByteBuffer getKey() {
         return key;
     }
 
@@ -51,46 +164,29 @@ public class UTXOShard {
         return creationDate;
     }
 
-    public Map<TransactionOutPoint, UTXO> getUtxos() {
-        return utxos;
+    public Collection<UTXO> getAllUTXOs() {
+        return utxos.values();
+    }
+
+    public int getUtxosCount() {
+        return utxos.size();
+    }
+
+    public UTXO getUTXO(TransactionOutPoint outpoint) {
+        return utxos.get(outpoint);
+    }
+
+    public UTXO putUTXO(TransactionOutPoint outpoint, UTXO utxo) {
+        hashToDate = false;
+        return utxos.put(outpoint, utxo);
+    }
+
+    public UTXO removeUTXO(TransactionOutPoint outpoint) {
+        hashToDate = false;
+        return utxos.remove(outpoint);
     }
 
     public Sha256Hash getHash() {
         return hash;
-    }
-
-    /*
-     * Static
-     */
-
-    // Apply the sharding policy to the transaction input to get its shard key
-    // Only one sharding policy for now: first k bits of the tx id of the previous output
-    public static BigInteger getKeyFor(TransactionOutPoint outpoint) {
-        return getKeyFor(outpoint.getHash().getBytes());
-    }
-
-    // Apply the sharding policy to the transaction to get its shard key
-    // Only one sharding policy for now: first k bits of the tx id
-    public static BigInteger getKeyFor(Transaction tx) {
-        return getKeyFor(tx.getHash().getBytes());
-    }
-
-    private static BigInteger getKeyFor(final byte[] hash) {
-        // TODO: use ByteBuffer?
-        byte[] key = new byte[Sha256Hash.LENGTH];
-        for (int i = 0; i < key.length; i++) {
-            key[i] = hash[i];
-            key[i] &= keyMask[i];
-        }
-        return new BigInteger(1, key);
-    }
-
-    // TODO: watch out for endianness and correct masks
-    // Create a bitmask with as many 1 as given in parameters
-    public static void setKeyLengthBits(int length) {
-        keyMask = new byte[Sha256Hash.LENGTH];
-        for (int i = 0; i < length; i++) {
-            Utils.setBitLE(keyMask, i);
-        }
     }
 }

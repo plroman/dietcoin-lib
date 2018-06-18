@@ -53,7 +53,6 @@ public class Context {
      * Specific to Dietcoin
      */
     public static int DEFAULT_LENGTHBLOCKSTOFULLYVERIFY = 0;
-    public static int DEFAULT_UTXOSHARDKEYLENGTH = 0;
     private int lengthBlocksToFullyVerify;
 
     /**
@@ -67,7 +66,6 @@ public class Context {
         this.confidenceTable = new TxConfidenceTable();
         this.params = params;
         this.lengthBlocksToFullyVerify = DEFAULT_LENGTHBLOCKSTOFULLYVERIFY;
-        setUTXOShardKeyLength(DEFAULT_UTXOSHARDKEYLENGTH);
         lastConstructed = this;
         // We may already have a context in our TLS slot. This can happen a lot during unit tests, so just ignore it.
         slot.set(this);
@@ -94,14 +92,12 @@ public class Context {
     public Context(NetworkParameters params, int numberBlocksToFullyVerify, int UTXOShardKeyLength) {
         this(params);
         this.lengthBlocksToFullyVerify = numberBlocksToFullyVerify;
-        setUTXOShardKeyLength(UTXOShardKeyLength);
     }
 
     public Context(NetworkParameters params, int eventHorizon, Coin feePerKb, boolean ensureMinRequiredFee,
             int numberBlocksToFullyVerify, int UTXOShardKeyLength) {
         this(params, eventHorizon, feePerKb, ensureMinRequiredFee);
         this.lengthBlocksToFullyVerify = numberBlocksToFullyVerify;
-        setUTXOShardKeyLength(UTXOShardKeyLength);
     }
 
     private static volatile Context lastConstructed;
@@ -222,9 +218,5 @@ public class Context {
      */
     public int getLengthBlocksToFullyVerify() {
         return lengthBlocksToFullyVerify;
-    }
-
-    private void setUTXOShardKeyLength(int length) {
-        UTXOShard.setKeyLengthBits(length);
     }
 }

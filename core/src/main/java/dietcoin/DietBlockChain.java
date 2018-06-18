@@ -3,7 +3,7 @@ package dietcoin;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
-import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -140,6 +140,7 @@ public class DietBlockChain extends AbstractBlockChain {
 
     @Override
     protected void rollbackBlockStore(int height) throws BlockStoreException {
+        // TODO DTC
         lock.lock();
         try {
             int currentHeight = getBestChainHeight();
@@ -186,6 +187,7 @@ public class DietBlockChain extends AbstractBlockChain {
 
     @Override
     protected void disconnectTransactions(StoredBlock block) throws PrunedException, BlockStoreException {
+        // TODO DTC
         throw new UnsupportedOperationException();
     }
 
@@ -269,13 +271,13 @@ public class DietBlockChain extends AbstractBlockChain {
             Set<UTXOShard> utxoShardsToDownload = new HashSet<UTXOShard>();
             for (Transaction tx : block.getTransactions()) {
                 for (TransactionInput input: tx.getInputs()) {
-                    UTXOShard shard = new UTXOShard(UTXOShard.getKeyFor(input.getOutpoint()), block.getHash());
+                    UTXOShard shard = new UTXOShard(PrefixShardingPolicy.getKeyFor(input.getOutpoint()), block.getHash());
                     utxoShardsToDownload.add(shard); // add() implies a contains(), avoid getting the same shard twice
                 }
             }
 
             // Wait for shard downloads to complete and verify the utxoMerkleRoot in the message
-            Map<BigInteger, UTXOShard> utxoShards = new HashMap<BigInteger, UTXOShard>();
+            Map<ByteBuffer, UTXOShard> utxoShards = new HashMap<ByteBuffer, UTXOShard>();
             try {
                 UTXOShardsMessage msg = downloaderPeer.getUTXOShards(utxoShardsToDownload).get();
                 msg.verifyMerkleRoot(block.getUtxoMerkleRoot());
@@ -304,11 +306,11 @@ public class DietBlockChain extends AbstractBlockChain {
                 // BIP30 document for more details on this: https://github.com/bitcoin/bips/blob/master/bip-0030.mediawiki
                 for (final Transaction tx : block.getTransactions()) {
                     final Set<VerifyFlag> verifyFlags = params.getTransactionVerificationFlags(block, tx, getVersionTally(), height);
-                    BigInteger key = UTXOShard.getKeyFor(tx);
+                    ByteBuffer key = PrefixShardingPolicy.getKeyFor(tx);
                     // If we already have unspent outputs for this hash, we saw the tx already. Either the block is
                     // being added twice (bug) or the block is a BIP30 violator.
                     for (final TransactionOutput output: tx.getOutputs()) {
-                        if (utxoShards.get(key).getUtxos().containsKey(output)) {
+                        if (utxoShards.get(key).getUTXO(output.getOutPointFor()) != null) {
                             throw new VerificationException("Block failed BIP30 test!");
                         }
                         if (verifyFlags.contains(VerifyFlag.P2SH)) {// We already check non-BIP16 sigops in Block.verifyTransactions(true)
@@ -336,8 +338,8 @@ public class DietBlockChain extends AbstractBlockChain {
                     // For each input, check it exists in a shard and remove it
                     for (TransactionInput input : tx.getInputs()) {
                         TransactionOutPoint outpoint = input.getOutpoint();
-                        UTXOShard utxoShard = utxoShards.get(UTXOShard.getKeyFor(outpoint));
-                        UTXO prevOut = utxoShard.getUtxos().get(outpoint);
+                        UTXOShard utxoShard = utxoShards.get(PrefixShardingPolicy.getKeyFor(outpoint));
+                        UTXO prevOut = utxoShard.getUTXO(outpoint);
 
                         // If input not in shard (input never existed or already spent)
                         if (prevOut == null) {
@@ -359,7 +361,7 @@ public class DietBlockChain extends AbstractBlockChain {
                         prevOutScripts.add(prevOut.getScript());
                         utxosSpent.add(prevOut);
                         // Update shard by removing the spent UTXO
-                        utxoShard.getUtxos().remove(outpoint);
+                        utxoShard.removeUTXO(outpoint);
                     }
                 }
 
@@ -377,8 +379,8 @@ public class DietBlockChain extends AbstractBlockChain {
                     utxosCreated.add(newUtxo);
 
                     TransactionOutPoint outpoint = new TransactionOutPoint(params, output);
-                    UTXOShard utxoShard = utxoShards.get(UTXOShard.getKeyFor(tx));
-                    utxoShard.getUtxos().put(outpoint, newUtxo);
+                    UTXOShard utxoShard = utxoShards.get(PrefixShardingPolicy.getKeyFor(tx));
+                    utxoShard.putUTXO(outpoint, newUtxo);
                 }
 
                 // Double check the values, transactions with zero output value are OK

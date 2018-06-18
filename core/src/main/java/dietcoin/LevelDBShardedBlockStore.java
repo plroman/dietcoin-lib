@@ -1,0 +1,576 @@
+package dietcoin;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+import org.bitcoinj.core.Address;
+import org.bitcoinj.core.AddressFormatException;
+import org.bitcoinj.core.NetworkParameters;
+import org.bitcoinj.core.ScriptException;
+import org.bitcoinj.core.Sha256Hash;
+import org.bitcoinj.core.TransactionOutPoint;
+import org.bitcoinj.core.UTXO;
+import org.bitcoinj.core.UTXOProviderException;
+import org.bitcoinj.script.Script;
+import org.bitcoinj.store.BlockStoreException;
+import org.bitcoinj.store.LevelDBFullPrunedBlockStore;
+import org.iq80.leveldb.DBException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
+    // LRUCache
+    protected class LRUShardCache extends LinkedHashMap<ByteBuffer, UTXOShard> {
+        private static final long serialVersionUID = 1L;
+        private int capacity;
+
+        public LRUShardCache(int capacity, float loadFactor) {
+            super(capacity, loadFactor, true);
+            this.capacity = capacity;
+        }
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<ByteBuffer, UTXOShard> eldest) {
+            return size() > this.capacity;
+        }
+    }
+
+    // Copied from LevelDBFullPrunedBlockStore.KeyType, fastest way to inherit an enum
+    protected enum KeyTypeExtended {
+        CREATED, CHAIN_HEAD_SETTING, VERIFIED_CHAIN_HEAD_SETTING, VERSION_SETTING, HEADERS_ALL, UNDOABLEBLOCKS_ALL, HEIGHT_UNDOABLEBLOCKS, OPENOUT_ALL, ADDRESS_HASHINDEX,
+        // Specific to Dietcoin
+        UTXO_SHARD_ALL, UTXO_SHARDING_POLICY
+    }
+
+    private static final Logger log = LoggerFactory.getLogger(LevelDBShardedBlockStore.class);
+
+    // LRU Cache for getUTXOShard
+    protected Map<ByteBuffer, UTXOShard> utxoShardCache;
+    // Additional cache to cope with case when transactions are rolled back
+    // e.g. when block fails to verify.
+    protected Map<ByteBuffer, UTXOShard> utxoShardUncommittedCache;
+    protected Set<ByteBuffer> utxoShardUncommittedDeletedCache;
+
+
+    public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount) {
+        super(params, filename, blockCount);
+    }
+
+    public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, long leveldbReadCache,
+            int leveldbWriteCache, int openOutCache, boolean instrument, int exitBlock) {
+        super(params, filename, blockCount, leveldbReadCache, leveldbWriteCache, openOutCache, instrument, exitBlock);
+    }
+
+    @Override
+    protected void beginMethod(String name) {
+        if (instrument) {
+            super.beginMethod(name);
+        }
+    }
+
+    @Override
+    protected void endMethod(String name) {
+        if (instrument) {
+            super.endMethod(name);
+        }
+    }
+
+    // Only kept here to make sure everything needed is implemented
+    @Override
+    protected void createNewStore(NetworkParameters params) throws BlockStoreException {
+        super.createNewStore(params);
+    }
+
+    // Only kept here to make sure everything needed is implemented
+    @Override
+    public void close() throws BlockStoreException {
+        super.close();
+    }
+
+    @Override
+    protected void openDB() {
+        super.openDB();
+        utxoShardCache = new LRUShardCache(openOutCache, 0.75f);
+        // Disable the legacy UTXO cache or force it to produce exceptions
+        utxoCache = null;
+    }
+
+    // Only kept here to make sure everything needed is implemented
+    @Override
+    protected void initFromDb() throws BlockStoreException {
+        super.initFromDb();
+
+        // Read the sharding policy from storage
+        try {
+            byte[] policyBytes = batchGet(getKey(KeyTypeExtended.UTXO_SHARDING_POLICY));
+            ByteArrayInputStream bis = new ByteArrayInputStream(policyBytes);
+            PrefixShardingPolicy.deserializeFromStream(bis);
+        } catch (IOException e) {
+            throw new BlockStoreException("Error loading sharding policy from database: " + e);
+        }
+    }
+
+    @Override
+    public void resetStore() {
+        super.resetStore();
+        utxoShardCache = new LRUShardCache(openOutCache, 0.75f);
+        // Disable the legacy UTXO cache or force it to produce exceptions
+        utxoCache = null;
+    }
+
+    @Override
+    public void beginDatabaseBatchWrite() throws BlockStoreException {
+        if (!autoCommit) {
+            return;
+        }
+        // Super call must be put after the auto commit test
+        super.beginDatabaseBatchWrite();
+        beginMethod("beginDatabaseBatchWrite");
+        try {
+            utxoShardUncommittedCache = new HashMap<ByteBuffer, UTXOShard>();
+            utxoShardUncommittedDeletedCache = new HashSet<ByteBuffer>();
+            // Disable the legacy UTXO cache or force it to produce exceptions
+            utxoUncommittedCache = null;
+            utxoUncommittedDeletedCache = null;
+        } finally {
+            endMethod("beginDatabaseBatchWrite");
+        }
+    }
+
+    @Override
+    public void commitDatabaseBatchWrite() throws BlockStoreException {
+        if (batch == null) {
+            return;
+        }
+        beginMethod("commitDatabaseBatchWrite");
+        try {
+            uncommited = null;
+            uncommitedDeletes = null;
+
+            db.write(batch);
+            // order of these is not important as we only allow entry to be in one
+            // or the other.
+            // must update cache with uncommitted adds/deletes.
+            for (Map.Entry<ByteBuffer, UTXOShard> entry : utxoShardUncommittedCache.entrySet()) {
+                utxoShardCache.put(entry.getKey(), entry.getValue());
+            }
+            utxoShardUncommittedCache = null;
+            for (ByteBuffer entry : utxoShardUncommittedDeletedCache) {
+                utxoShardCache.remove(entry);
+            }
+            utxoShardUncommittedDeletedCache = null;
+
+            autoCommit = true;
+
+            try {
+                batch.close();
+                batch = null;
+            } catch (IOException e) {
+                log.error("Error in db commit.", e);
+                throw new BlockStoreException("could not close batch.");
+            }
+
+            if (instrument && verifiedChainHeadBlock.getHeight() % 1000 == 0) {
+                log.info("Height: " + verifiedChainHeadBlock.getHeight());
+                dumpStats();
+                if (verifiedChainHeadBlock.getHeight() == exitBlock) {
+                    System.err.println("Exit due to exitBlock set");
+                    System.exit(1);
+                }
+            }
+        } finally {
+            endMethod("commitDatabaseBatchWrite");
+        }
+    }
+
+    @Override
+    public void abortDatabaseBatchWrite() throws BlockStoreException {
+        utxoShardUncommittedCache = null;
+        utxoShardUncommittedDeletedCache = null;
+        super.abortDatabaseBatchWrite();
+    }
+
+    public void setShardingPolicy(int keyLengthInBits) throws BlockStoreException {
+        beginMethod("setShardingPolicy");
+        try {
+            PrefixShardingPolicy.setKeyLengthInBit(keyLengthInBits);
+
+            // Store the sharding policy
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            PrefixShardingPolicy.serializeToStream(bos);
+            batchPut(getKey(KeyTypeExtended.UTXO_SHARDING_POLICY), bos.toByteArray());
+        } catch (IOException e) {
+            throw new BlockStoreException("Error storing sharding policy to database: " + e);
+        } finally {
+            endMethod("setShardingPolicy");
+        }
+    }
+
+    protected byte[] getKey(KeyTypeExtended keytype) {
+        byte[] key = new byte[1];
+        key[0] = (byte) keytype.ordinal();
+        return key;
+    }
+
+    protected ByteBuffer getUTXOShardDbKey(ByteBuffer shardKey) {
+        byte[] dbKey = new byte[1 + Sha256Hash.LENGTH];
+        dbKey[0] = (byte) KeyTypeExtended.UTXO_SHARD_ALL.ordinal();
+        System.arraycopy(shardKey.array(), 0, dbKey, 1, Sha256Hash.LENGTH);
+        return ByteBuffer.wrap(dbKey);
+    }
+
+    public UTXOShard getUTXOShard(ByteBuffer shardKey) throws BlockStoreException {
+        beginMethod("getUTXOShard");
+        try {
+            UTXOShard result = null;
+            ByteBuffer dbKey = getUTXOShardDbKey(shardKey);
+
+            if (autoCommit) {
+                result = utxoShardCache.get(dbKey);
+            } else {
+                // Check if we have an uncommitted delete.
+                if (utxoShardUncommittedDeletedCache.contains(dbKey)) {
+                    hit++;
+                    return result;
+                }
+                // Check if we have an uncommitted entry
+                result = utxoShardUncommittedCache.get(dbKey);
+                if (result == null)
+                    result = utxoShardCache.get(dbKey);
+                // And lastly above check if we have a committed cached entry
+            }
+            if (result != null) {
+                hit++;
+                return result;
+            }
+            miss++;
+            // If we get here have to hit the database.
+            byte[] inbytes = batchGet(dbKey.array());
+            if (inbytes == null) {
+                return null;
+            }
+            ByteArrayInputStream bis = new ByteArrayInputStream(inbytes);
+            UTXOShard shard = new UTXOShard(getParams(), bis);
+            return shard;
+        } catch (DBException e) {
+            throw new BlockStoreException("Error getting shard key: " + shardKey.array());
+        } catch (IOException e) {
+            throw new BlockStoreException("Error getting shard key: " + shardKey.array());
+        } finally {
+            endMethod("getUTXOShard");
+        }
+    }
+
+    public void addUTXOShard(UTXOShard shard) throws BlockStoreException {
+        beginMethod("addUTXOShard");
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            try {
+                shard.serializeToStream(bos);
+            } catch (IOException e) {
+                throw new BlockStoreException("Error serializing utxo", e);
+            }
+            ByteBuffer dbKey = getUTXOShardDbKey(shard.getKey());
+
+            batchPut(dbKey.array(), bos.toByteArray());
+            if (autoCommit) {
+                utxoShardCache.put(dbKey, shard);
+            } else {
+                utxoShardUncommittedCache.put(dbKey, shard);
+                // leveldb just stores the last key/value added.
+                // So if we do an add must remove any previous deletes.
+                utxoShardUncommittedDeletedCache.remove(dbKey);
+            }
+        } finally {
+            endMethod("addUTXOShard");
+        }
+    }
+
+    public void removeUTXOShard(UTXOShard shard) throws BlockStoreException {
+        beginMethod("removeUTXOShard");
+        try {
+            ByteBuffer dbKey = getUTXOShardDbKey(shard.getKey());
+            if (autoCommit) {
+                utxoShardCache.remove(dbKey);
+            } else {
+                utxoShardUncommittedDeletedCache.add(dbKey);
+                utxoShardUncommittedCache.remove(dbKey);
+            }
+            batchDelete(dbKey.array());
+        } finally {
+            endMethod("removeUTXOShard");
+        }
+    }
+
+    @Override
+    public UTXO getTransactionOutput(Sha256Hash hash, long index) throws BlockStoreException {
+        beginMethod("getTransactionOutput");
+        try {
+            ByteBuffer shardKey = PrefixShardingPolicy.getKeyFor(hash);
+            UTXOShard shard = getUTXOShard(shardKey);
+            if (shard == null || shard.getUtxosCount() == 0) {
+                return null;
+            }
+            TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), index, hash);
+            UTXO utxo = shard.getUTXO(outpoint);
+            return utxo;
+        } finally {
+            endMethod("getTransactionOutput");
+        }
+    }
+
+    @Override
+    public void addUnspentTransactionOutput(UTXO utxo) throws BlockStoreException {
+        beginMethod("addUnspentTransactionOutput");
+        try {
+            // Bloom filter of stored UTXOs, unrelated to filter for pubkeys, here it's for fast sync
+            bloom.add(utxo.getHash());
+
+            // Add the given UTXO to its shard or create a new shard for it if none is found
+            ByteBuffer shardKey = PrefixShardingPolicy.getKeyFor(utxo.getHash());
+            UTXOShard shard = getUTXOShard(shardKey);
+            if (shard == null) {
+                shard = new UTXOShard(shardKey, verifiedChainHeadHash);
+            } else {
+                // Remove the current version of the shard
+                removeUTXOShard(shard);
+            }
+            TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), utxo.getIndex(), utxo.getHash());
+            shard.putUTXO(outpoint, utxo);
+            addUTXOShard(shard);
+
+            // Populate the index (address, UTXO)
+            if (utxo.getAddress() == null || utxo.getAddress().equals("")) {
+                return;
+            }
+            Address addr;
+            try {
+                addr = Address.fromBase58(params, utxo.getAddress());
+            } catch (AddressFormatException e) {
+                return;
+            }
+            ByteBuffer bb = ByteBuffer.allocate(Address.LENGTH + Sha256Hash.LENGTH + 4 + 1); // 57
+            bb.put((byte) KeyType.ADDRESS_HASHINDEX.ordinal());
+            bb.put(addr.getHash160());
+            bb.put(utxo.getHash().getBytes());
+            bb.putInt((int) utxo.getIndex());
+            byte[] value = new byte[0];
+            batchPut(bb.array(), value);
+        } finally {
+            endMethod("addUnspentTransactionOutput");
+        }
+    }
+
+    @Override
+    public void removeUnspentTransactionOutput(UTXO utxo) throws BlockStoreException {
+        beginMethod("removeUnspentTransactionOutput");
+        try {
+            // Find the shard the given UTXO should belong to
+            ByteBuffer shardKey = PrefixShardingPolicy.getKeyFor(utxo.getHash());
+            UTXOShard shard = getUTXOShard(shardKey);
+            if (shard == null) {
+                // Inexistent shard, nothing to remove
+                log.error("Trying to remove a non existing UTXO shard, shard key: " + shardKey);
+                return;
+            }
+            TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), utxo.getIndex(), utxo.getHash());
+            if (shard.getUTXO(outpoint) == null) {
+                // The UTXO is not in the set, nothing to remove
+                log.error("Trying to remove a non existing UTXO: " + utxo.getHash() + ":" + utxo.getIndex());
+                return;
+            }
+
+            // Remove the old shard, add the new shard with the given UTXO removed from it
+            removeUTXOShard(shard);
+            shard.removeUTXO(outpoint);
+            addUTXOShard(shard);
+
+            // Remove the UTXO from the index (adress, UTXO)
+            ByteBuffer bb = ByteBuffer.allocate(1 + Address.LENGTH + Sha256Hash.LENGTH + 4); // 57
+            Address addr;
+            byte[] hashBytes = null;
+            try {
+                String address = utxo.getAddress();
+                if (address == null || address.equals("")) {
+                    Script sc = utxo.getScript();
+                    addr = sc.getToAddress(params);
+                    hashBytes = addr.getHash160();
+                } else {
+                    addr = Address.fromBase58(params, utxo.getAddress());
+                    hashBytes = addr.getHash160();
+                }
+            } catch (AddressFormatException e) {
+                return;
+            } catch (ScriptException e) {
+                return;
+            }
+            bb.put((byte) KeyType.ADDRESS_HASHINDEX.ordinal());
+            bb.put(hashBytes);
+            bb.put(utxo.getHash().getBytes());
+            bb.putInt((int) utxo.getIndex());
+            batchDelete(bb.array());
+        } finally {
+            endMethod("removeUnspentTransactionOutput");
+        }
+    }
+
+    @Override
+    public boolean hasUnspentOutputs(Sha256Hash hash, int numOutputs) throws BlockStoreException {
+        // TODO DTC: numOutputs unused, same in super()
+        beginMethod("hasUnspentOutputs");
+        try {
+            hasCall++;
+            if (!bloom.wasAdded(hash)) {
+                hasFalse++;
+                return false;
+            }
+            // Get the shard that should contain the UTXOs from hash
+            ByteBuffer shardKey = PrefixShardingPolicy.getKeyFor(hash);
+            UTXOShard shard = getUTXOShard(shardKey);
+            if (shard == null) {
+                hasFalse++;
+                return false;
+            }
+            // Bruteforce search, look at all the UTXOs in the shard
+            for (UTXO utxo : shard.getAllUTXOs()) {
+                if (hash.equals(utxo.getHash())) {
+                    hasTrue++;
+                    return true;
+                }
+            }
+            hasFalse++;
+            return false;
+        } finally {
+            endMethod("hasUnspentOutputs");
+        }
+    }
+
+    // Only kept here to make sure everything needed is implemented
+    @Override
+    public List<UTXO> getOpenTransactionOutputs(List<Address> addresses) throws UTXOProviderException {
+        return super.getOpenTransactionOutputs(addresses);
+    }
+
+    /**
+     * Debug method to display stats on runtime of each method and cache hit rates etc..
+     * */
+    @Override
+    public void dumpStats() {
+        long wallTimeNanos = totalStopwatch.elapsed(TimeUnit.NANOSECONDS);
+        long dbtime = 0;
+        for (String name : methodCalls.keySet()) {
+            long calls = methodCalls.get(name);
+            long time = methodTotalTime.get(name);
+            dbtime += time;
+            long average = time / calls;
+            double proportion = (time + 0.0) / (wallTimeNanos + 0.0);
+            log.info(name + " c:" + calls + " r:" + time + " a:" + average + " p:" + String.format("%.2f", proportion));
+        }
+        double dbproportion = (dbtime + 0.0) / (wallTimeNanos + 0.0);
+        double hitrate = (hit + 0.0) / (hit + miss + 0.0);
+        log.info("Cache size:" + utxoShardCache.size() + " hit:" + hit + " miss:" + miss + " rate:"
+                + String.format("%.2f", hitrate));
+        bloom.printStat();
+        log.info("hasTxOut call:" + hasCall + " True:" + hasTrue + " False:" + hasFalse);
+        log.info("Wall:" + totalStopwatch + " percent:" + String.format("%.2f", dbproportion));
+        String stats = db.getProperty("leveldb.stats");
+        System.out.println(stats);
+    }
+
+    /**
+     * Debug method to display the total UTXO set size and its hash when serialized.
+     * Used to compare the results between a LevelDBShardedBlockStore and a LevelDBFullPrunedBlockStore.
+     */
+    @Override
+    public void dumpUTXOSetStats(){
+        List<byte[]> allUtxos = new ArrayList<byte[]>();
+
+        // Scan the database to add all the UTXOs to the array
+        // Probably could be faster by using an iterator like in super.dumpUTXOSetStats()
+        try {
+            List<ByteBuffer> shardKeys = PrefixShardingPolicy.generateAllKeys();
+            for (ByteBuffer shardKey : shardKeys) {
+                UTXOShard shard = getUTXOShard(shardKey);
+                if (shard == null) continue;
+                for (UTXO utxo : shard.getAllUTXOs()) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    utxo.serializeToStream(bos);
+                    allUtxos.add(bos.toByteArray());
+                }
+            }
+        } catch (BlockStoreException e) {
+            log.error("Error getting a shard while dumping UTXO set stats: ", e);
+            return;
+        } catch (IOException e) {
+            log.error("Error serializing a shard while dumping UTXO set stats: ", e);
+            return;
+        }
+
+        // Sort all the serialized utxos
+        Collections.sort(allUtxos, new Comparator<byte[]>() {
+            @Override
+            public int compare(byte[] a, byte[] b) {
+                if (a.length < b.length) return -1;
+                if (a.length > b.length) return 1;
+                // Equal length arrays
+                for (int i = 0; i < a.length; i++) {
+                    if (a[i] < b[i]) return -1;
+                    if (a[i] > b[i]) return 1;
+                }
+                // Equal length arrays with equal content
+                return 0;
+            }
+        });
+
+        // Find the length of the serialized UTXO set
+        int utxoSetLength = 0;
+        for (byte[] utxo : allUtxos) {
+            utxoSetLength += utxo.length;
+        }
+
+        // Serialize the entire UTXO set into one byte buffer
+        System.out.println("WARNING: about to serialize the UTXO set, this can take a lot of RAM, or swap... :)");
+        ByteBuffer utxoSet = ByteBuffer.allocate(utxoSetLength);
+        for (byte[] utxo : allUtxos) {
+            utxoSet = utxoSet.put(utxo);
+        }
+        if (utxoSet.remaining() != 0) {
+            System.out.println("There is still space in the utxo set byte buffer.");
+        }
+        utxoSet.position(0);
+
+        Sha256Hash utxoSetHash = Sha256Hash.twiceOf(utxoSet.array());
+        System.out.println("UTXO set hash: " + utxoSetHash + "\titems: "
+                + allUtxos.size() + "\tsize: " + String.format("%.3f", utxoSetLength / 1024.0) + " KiB");
+    }
+
+    /**
+     * Debug method to display the size and the hash of each UTXO shard, one line per shard
+     */
+    public void dumpUTXOShardsStats(){
+        try {
+            int i = -1;
+            List<ByteBuffer> shardKeys = PrefixShardingPolicy.generateAllKeys();
+            for (ByteBuffer shardKey : shardKeys) {
+                i++;
+                UTXOShard shard = getUTXOShard(shardKey);
+                if (shard == null) continue;
+                System.out.println(i + "\t" + shard.toString());
+            }
+        } catch (BlockStoreException e) {
+            log.error("Error getting a shard while dumping UTXO shard stats: ", e);
+        }
+    }
+}

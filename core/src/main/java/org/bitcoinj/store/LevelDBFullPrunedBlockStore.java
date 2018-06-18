@@ -16,13 +16,17 @@
 
 package org.bitcoinj.store;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Map.Entry;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.io.*;
@@ -63,10 +67,10 @@ import com.google.common.collect.Lists;
 public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
     private static final Logger log = LoggerFactory.getLogger(LevelDBFullPrunedBlockStore.class);
 
-    NetworkParameters params;
+    protected NetworkParameters params;
 
     // LevelDB reference.
-    DB db = null;
+    protected DB db = null;
 
     // Standard blockstore properties
     protected Sha256Hash chainHeadHash;
@@ -78,13 +82,13 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
     // this is very useful to focus performance tuning on correct areas.
     protected boolean instrument = false;
     // instrumentation stats
-    Stopwatch totalStopwatch;
+    protected Stopwatch totalStopwatch;
     protected long hit;
     protected long miss;
-    Map<String, Stopwatch> methodStartTime;
-    Map<String, Long> methodCalls;
-    Map<String, Long> methodTotalTime;
-    int exitBlock; // Must be multiple of 1000 and causes code to exit at this
+    protected Map<String, Stopwatch> methodStartTime;
+    protected Map<String, Long> methodCalls;
+    protected Map<String, Long> methodTotalTime;
+    protected int exitBlock; // Must be multiple of 1000 and causes code to exit at this
                    // block!
     // ONLY used for performance benchmarking.
 
@@ -104,8 +108,8 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
     // Datastructures to allow us to search for uncommited inserts/deletes.
     // leveldb does not support dirty reads so we have to
     // do it ourselves.
-    Map<ByteBuffer, byte[]> uncommited;
-    Set<ByteBuffer> uncommitedDeletes;
+    protected Map<ByteBuffer, byte[]> uncommited;
+    protected Set<ByteBuffer> uncommitedDeletes;
 
     // Sizes of leveldb caches.
     protected long leveldbReadCache;
@@ -141,7 +145,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
     // can be split into 3 30bit numbers that are all random and uncorrelated
     // so ideal to use as the input to a 3 function bloomfilter. No has function
     // needed.
-    private class BloomFilter {
+    protected class BloomFilter {
         private byte[] cache;
         public long returnedTrue;
         public long returnedFalse;
@@ -276,7 +280,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
         totalStopwatch = Stopwatch.createStarted();
     }
 
-    private void openDB() {
+    protected void openDB() {
         Options options = new Options();
         options.createIfMissing(true);
         // options.compressionType(CompressionType.NONE);
@@ -302,7 +306,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
         }
     }
 
-    private void initFromDb() throws BlockStoreException {
+    protected void initFromDb() throws BlockStoreException {
         Sha256Hash hash = Sha256Hash.wrap(batchGet(getKey(KeyType.CHAIN_HEAD_SETTING)));
         this.chainHeadBlock = get(hash);
         this.chainHeadHash = hash;
@@ -318,7 +322,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
         }
     }
 
-    private void createNewStore(NetworkParameters params) throws BlockStoreException {
+    protected void createNewStore(NetworkParameters params) throws BlockStoreException {
         try {
             // Set up the genesis block. When we start out fresh, it is by
             // definition the top of the chain.
@@ -342,11 +346,11 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
         }
     }
 
-    void beginMethod(String name) {
+    protected void beginMethod(String name) {
         methodStartTime.put(name, Stopwatch.createStarted());
     }
 
-    void endMethod(String name) {
+    protected void endMethod(String name) {
         if (methodCalls.containsKey(name)) {
             methodCalls.put(name, methodCalls.get(name) + 1);
             methodTotalTime.put(name,
@@ -359,7 +363,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
 
     // Debug method to display stats on runtime of each method
     // and cache hit rates etc..
-    void dumpStats() {
+    protected void dumpStats() {
         long wallTimeNanos = totalStopwatch.elapsed(TimeUnit.NANOSECONDS);
         long dbtime = 0;
         for (String name : methodCalls.keySet()) {
@@ -380,6 +384,85 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
         String stats = db.getProperty("leveldb.stats");
         System.out.println(stats);
 
+    }
+
+    /**
+     * Debug method to display the total UTXO set size and its hash when serialized.
+     * Used to compare the results between a LevelDBShardedBlockStore and a LevelDBFullPrunedBlockStore.
+     */
+    public void dumpUTXOSetStats(){
+        List<byte[]> allUtxos = new ArrayList<byte[]>();
+        ReadOptions ro = null;
+        Snapshot sn = null;
+        DBIterator iterator = null;
+        try {
+            byte keyOrdinalUTXO = (byte) KeyType.OPENOUT_ALL.ordinal();
+            ByteBuffer bb = ByteBuffer.allocate(1);
+            bb.put(keyOrdinalUTXO);
+
+            ro = new ReadOptions();
+            sn = db.getSnapshot();
+            ro.snapshot(sn);
+            iterator = db.iterator(ro);
+
+            // Scan the database to add all the UTXOs to the array
+            iterator.seek(bb.array());
+            while (iterator.hasNext()) {
+                Entry<byte[], byte[]> entry = iterator.next();
+                ByteBuffer bbKey = ByteBuffer.wrap(entry.getKey());
+                if (bbKey.get() != keyOrdinalUTXO) {
+                    // Stop scanning when the iterator reaches a non UTXO entry
+                    break;
+                }
+                allUtxos.add(entry.getValue());
+            }
+        } finally {
+            try {
+                iterator.close();
+                ro = null;
+                sn.close();
+                sn = null;
+            } catch (IOException e) {
+                log.error("Error closing snapshot/iterator?", e);
+            }
+        }
+
+        // Sort all the serialized utxos
+        Collections.sort(allUtxos, new Comparator<byte[]>() {
+            @Override
+            public int compare(byte[] a, byte[] b) {
+                if (a.length < b.length) return -1;
+                if (a.length > b.length) return 1;
+                // Equal length arrays
+                for (int i = 0; i < a.length; i++) {
+                    if (a[i] < b[i]) return -1;
+                    if (a[i] > b[i]) return 1;
+                }
+                // Equal length arrays with equal content
+                return 0;
+            }
+        });
+
+        // Find the length of the serialized UTXO set
+        int utxoSetLength = 0;
+        for (byte[] utxo : allUtxos) {
+            utxoSetLength += utxo.length;
+        }
+
+        // Serialize the entire UTXO set into one byte buffer
+        System.out.println("WARNING: about to serialize the UTXO set, this can take a lot of RAM, or swap... :)");
+        ByteBuffer utxoSet = ByteBuffer.allocate(utxoSetLength);
+        for (byte[] utxo : allUtxos) {
+            utxoSet = utxoSet.put(utxo);
+        }
+        if (utxoSet.remaining() != 0) {
+            System.out.println("Error, there is still space in the utxo set byte buffer.");
+        }
+        utxoSet.position(0);
+
+        Sha256Hash utxoSetHash = Sha256Hash.twiceOf(utxoSet.array());
+        System.out.println("UTXO set hash: " + utxoSetHash + "\titems: "
+                + allUtxos.size() + "\tsize: " + String.format("%.3f", utxoSetLength / 1024.0) + " KiB");
     }
 
     @Override
@@ -558,12 +641,12 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
     // So these keys are the 1st byte of each key to indicate the "table" it is
     // in.
     // Do wonder if grouping each "table" like this is efficient or not...
-    enum KeyType {
+    protected enum KeyType {
         CREATED, CHAIN_HEAD_SETTING, VERIFIED_CHAIN_HEAD_SETTING, VERSION_SETTING, HEADERS_ALL, UNDOABLEBLOCKS_ALL, HEIGHT_UNDOABLEBLOCKS, OPENOUT_ALL, ADDRESS_HASHINDEX
     }
 
     // These helpers just get the key for an input
-    private byte[] getKey(KeyType keytype) {
+    protected byte[] getKey(KeyType keytype) {
         byte[] key = new byte[1];
         key[0] = (byte) keytype.ordinal();
         return key;
@@ -577,7 +660,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
         return key;
     }
 
-    private byte[] getTxKey(KeyType keytype, Sha256Hash hash, int index) {
+    protected byte[] getTxKey(KeyType keytype, Sha256Hash hash, int index) {
         byte[] key = new byte[37];
 
         key[0] = (byte) keytype.ordinal();
@@ -815,7 +898,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
             endMethod("addUnspentTransactionOutput");
     }
 
-    private void batchPut(byte[] key, byte[] value) {
+    protected void batchPut(byte[] key, byte[] value) {
         if (autoCommit) {
             db.put(key, value);
         } else {
@@ -826,7 +909,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
         }
     }
 
-    private byte[] batchGet(byte[] key) {
+    protected byte[] batchGet(byte[] key) {
         ByteBuffer bbKey = ByteBuffer.wrap(key);
 
         // This is needed to cope with deletes that are not yet committed to db.
@@ -853,7 +936,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
         return value;
     }
 
-    private void batchDelete(byte[] key) {
+    protected void batchDelete(byte[] key) {
         if (!autoCommit) {
             batch.delete(key);
             uncommited.remove(ByteBuffer.wrap(key));
@@ -918,9 +1001,9 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
     // Instrumentation of bloom filter to check theory
     // matches reality. Without this initial chain sync takes
     // 50-75% longer.
-    long hasCall;
-    long hasTrue;
-    long hasFalse;
+    protected long hasCall;
+    protected long hasTrue;
+    protected long hasFalse;
 
     @Override
     public boolean hasUnspentOutputs(Sha256Hash hash, int numOutputs) throws BlockStoreException {
@@ -1026,7 +1109,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
 
     }
 
-    WriteBatch batch;
+    protected WriteBatch batch;
 
     @Override
     public void beginDatabaseBatchWrite() throws BlockStoreException {

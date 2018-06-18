@@ -1,6 +1,6 @@
 package dietcoin;
 
-import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.LinkedList;
 import java.util.List;
@@ -61,9 +61,9 @@ public class GetUTXOShardsMessage extends Message {
         shards = factoryListUTXOShardEmpty();
         long nbShards = readUint32();
         for (int i = 0; i < nbShards; i++) {
-            BigInteger key = new BigInteger(1, Utils.reverseBytes(readBytes(32)));
+            ByteBuffer key = ByteBuffer.wrap(Utils.reverseBytes(readBytes(32)));
             Sha256Hash creationDate = readHash();
-            shards.add(new UTXOShard(key, creationDate));
+          shards.add(new UTXOShard(key, creationDate));
         }
     }
 
