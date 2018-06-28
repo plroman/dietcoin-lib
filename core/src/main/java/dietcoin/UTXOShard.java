@@ -37,7 +37,7 @@ public class UTXOShard {
      *  Used to create a shard request to another node.
      */
     public UTXOShard(ByteBuffer key, Sha256Hash creationDate) {
-        this(key, creationDate, new TreeMap<>());
+        this(key, creationDate, new TreeMap<TransactionOutPoint, UTXO>());
     }
 
     public UTXOShard(ByteBuffer key, Sha256Hash creationDate, Map<TransactionOutPoint, UTXO> utxos) {
@@ -73,7 +73,7 @@ public class UTXOShard {
             throw new EOFException();
         int mapSize = (int) Utils.readUint32(mapSizeBytes, 0);
 
-        this.utxos = new TreeMap<>();
+        this.utxos = new TreeMap<TransactionOutPoint, UTXO>();
         for (int i = 0; i < mapSize; i++) {
             TransactionOutPoint outpoint = new TransactionOutPoint(params, in);
             UTXO utxo = new UTXO(in);

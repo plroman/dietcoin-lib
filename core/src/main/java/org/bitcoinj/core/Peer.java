@@ -817,7 +817,7 @@ public class Peer extends PeerSocketHandler {
 
             // Use the forward links saved in StoredBlock to build the list of blocks/headers to send
             try {
-                List<Block> items = new ArrayList<>();
+                List<Block> items = new ArrayList<Block>();
                 Sha256Hash nextHash = store.get(splitHash).getNextBlockHash();
                 for (int nbItems = 0; nbItems < maxItems && !nextHash.equals(stopHash); nbItems++) {
                     StoredBlock nextBlock = store.get(nextHash);
@@ -864,7 +864,7 @@ public class Peer extends PeerSocketHandler {
         }
         FullPrunedBlockStore store = (FullPrunedBlockStore) blockChain.getBlockStore();
 
-        List<InventoryItem> itemsNotFound = new LinkedList<>();
+        List<InventoryItem> itemsNotFound = new LinkedList<InventoryItem>();
         boolean sentBlocks = false;
         lock.lock();
         try {

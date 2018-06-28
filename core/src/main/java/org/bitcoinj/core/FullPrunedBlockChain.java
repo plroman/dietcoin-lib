@@ -516,8 +516,8 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
             StoredUndoableBlock undoBlock = blockStore.getUndoBlock(oldBlock.getHeader().getHash());
             if (undoBlock == null) throw new PrunedException(oldBlock.getHeader().getHash());
 
-            List<UTXO> txOutsSpent = new LinkedList<>();
-            List<UTXO> txOutsCreated = new LinkedList<>();
+            List<UTXO> txOutsSpent = new LinkedList<UTXO>();
+            List<UTXO> txOutsCreated = new LinkedList<UTXO>();
             TransactionOutputChanges txOutChanges = undoBlock.getTxOutChanges();
             if (txOutChanges != null) {
                 // Backward compatibility, when transactions are not stored

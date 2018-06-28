@@ -18,6 +18,8 @@ dependencies {
     testCompile group: 'com.fasterxml.jackson.core', name: 'jackson-databind', version:'2.5.2'
 }
 
+sourceCompatibility = 1.6
+
 buildscript {
     repositories {
         maven {

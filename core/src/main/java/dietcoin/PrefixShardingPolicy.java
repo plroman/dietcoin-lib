@@ -58,7 +58,7 @@ public class PrefixShardingPolicy {
      *  @return List of all shard keys.
      */
     public static List<ByteBuffer> generateAllKeys() {
-        List<ByteBuffer> allKeys = new LinkedList<>();
+        List<ByteBuffer> allKeys = new LinkedList<ByteBuffer>();
         BitSet set = new BitSet(Sha256Hash.LENGTH * 8);
         int pos = 0;
         while (pos < keyLength) {
