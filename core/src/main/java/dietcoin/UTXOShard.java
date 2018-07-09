@@ -20,12 +20,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class UTXOShard {
-    public static final int LENGTH_REQUEST = 32 + 32; // Only key and creationDate, utxos is empty
+    public static final int LENGTH_REQUEST = 32 + 32; // Only key and creationBlockHash, utxos is empty
 
     private static final Logger log = LoggerFactory.getLogger(LevelDBShardedBlockStore.class);
 
     private ByteBuffer key;
-    private Sha256Hash creationDate;
+    private Sha256Hash creationBlockHash;
+    private int creationBlockHeight;
     // TODO DTC: could maybe replace TreeMap with HashMap and sort only when serializing
     // but the copy-then-sorting overhead on the entire map might be bigger than sorting
     // when putting/removing items as is done now
@@ -36,13 +37,28 @@ public class UTXOShard {
     /**
      *  Used to create a shard request to another node.
      */
-    public UTXOShard(ByteBuffer key, Sha256Hash creationDate) {
-        this(key, creationDate, new TreeMap<TransactionOutPoint, UTXO>());
+    public UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash) {
+        this(key, creationBlockHash, -1, new TreeMap<TransactionOutPoint, UTXO>());
     }
 
-    public UTXOShard(ByteBuffer key, Sha256Hash creationDate, Map<TransactionOutPoint, UTXO> utxos) {
+    /**
+     *  Used when receiving a shard from another node.
+     */
+    public UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash, Map<TransactionOutPoint, UTXO> utxos) {
+        this(key, creationBlockHash, -1, utxos);
+    }
+
+    /**
+     *  Used to create an empty shard.
+     */
+    public UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash, int creationBlockHeight) {
+        this(key, creationBlockHash, creationBlockHeight, new TreeMap<TransactionOutPoint, UTXO>());
+    }
+
+    public UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash, int creationBlockHeight, Map<TransactionOutPoint, UTXO> utxos) {
         this.key = key;
-        this.creationDate = creationDate;
+        this.creationBlockHash = creationBlockHash;
+        this.creationBlockHeight = creationBlockHeight;
         this.utxos = new TreeMap<TransactionOutPoint, UTXO>(utxos);
         this.hashToDate = false;
         try {
@@ -63,10 +79,15 @@ public class UTXOShard {
             throw new EOFException();
         this.key = ByteBuffer.wrap(keyBytes);
 
-        byte[] creationDateBytes = new byte[Sha256Hash.LENGTH];
-        if (in.read(creationDateBytes) != Sha256Hash.LENGTH)
+        byte[] creationBlockHashBytes = new byte[Sha256Hash.LENGTH];
+        if (in.read(creationBlockHashBytes) != Sha256Hash.LENGTH)
             throw new EOFException();
-        this.creationDate = Sha256Hash.wrap(creationDateBytes);
+        this.creationBlockHash = Sha256Hash.wrap(creationBlockHashBytes);
+
+        byte[] creationBlockHeightBytes = new byte[4];
+        if (in.read(creationBlockHeightBytes) != 4)
+            throw new EOFException();
+        this.creationBlockHeight = (int) Utils.readUint32(creationBlockHeightBytes, 0);
 
         byte[] mapSizeBytes = new byte[4];
         if (in.read(mapSizeBytes) != 4)
@@ -95,7 +116,8 @@ public class UTXOShard {
 
     private void serializeToStreamWithoutHash(OutputStream out) throws IOException {
         out.write(key.array());
-        out.write(creationDate.getBytes());
+        out.write(creationBlockHash.getBytes());
+        Utils.uint32ToByteStreamLE(creationBlockHeight, out);
         Utils.uint32ToByteStreamLE(utxos.size(), out);
         for (TransactionOutPoint outpoint : utxos.keySet()) {
             UTXO utxo = utxos.get(outpoint);
@@ -116,7 +138,7 @@ public class UTXOShard {
 
     /**
      * Computes the hash of the serialized shard.
-     * hash = sha256(sha256( serialized(key, creation date, utxos) ))
+     * hash = sha256(sha256( serialized(key, creation hash, creation height, utxos) ))
      * @return The computed hash
      * @throws IOException
      */
@@ -134,14 +156,17 @@ public class UTXOShard {
         if (this == obj) return true;
         if (obj == null || getClass() != obj.getClass()) return false;
         UTXOShard cast = (UTXOShard) obj;
-        return key.equals(cast.key) && creationDate.equals(cast.creationDate);
+        return key.equals(cast.key) && creationBlockHash.equals(cast.creationBlockHash);
     }
 
     @Override
     public String toString() {
         StringBuilder sb = new StringBuilder();
-        sb.append("UTXO shard hash: ").append(getHash());
-        sb.append(", utxos: ").append(getUtxosCount());
+        sb.append("UTXO shard");
+        Long keyHumanReadable = Utils.readUint32(getKey().array(), 0);
+        sb.append("\tkey: ").append(keyHumanReadable);
+        sb.append("\thash: ").append(getHash());
+        sb.append("\tutxos: ").append(getUtxosCount());
 
         try {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -149,7 +174,7 @@ public class UTXOShard {
                 utxo.serializeToStream(bos);
             }
             double size = bos.toByteArray().length / 1024.0;
-            sb.append(", size: ").append(String.format(Locale.US, "%.3f", size)).append(" KiB");
+            sb.append("\tsize: ").append(String.format(Locale.US, "%.3f", size)).append(" KiB");
         } catch (IOException e) {
             log.error("Error serializing a UTXO shard, key: " + key.array(), e);
         }
@@ -160,8 +185,20 @@ public class UTXOShard {
         return key;
     }
 
-    public Sha256Hash getCreationDate() {
-        return creationDate;
+    public Sha256Hash getCreationBlockHash() {
+        return creationBlockHash;
+    }
+
+    public int getCreationBlockHeight() {
+        return creationBlockHeight;
+    }
+
+    /**
+     * Used when versioning shards to update the current shard creation date without creating a new shard.
+     */
+    public void updateCreationDate(Sha256Hash creationBlockHash, int creationBlockHeight) {
+        this.creationBlockHash = creationBlockHash;
+        this.creationBlockHeight = creationBlockHeight;
     }
 
     public Collection<UTXO> getAllUTXOs() {

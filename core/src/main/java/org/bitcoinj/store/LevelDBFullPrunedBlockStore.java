@@ -19,7 +19,6 @@ package org.bitcoinj.store;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -53,6 +52,8 @@ import static org.fusesource.leveldbjni.JniDBFactory.*;
 
 import com.google.common.base.Stopwatch;
 import com.google.common.collect.Lists;
+
+import dietcoin.ByteArrayComparator;
 
 /**
  * <p>
@@ -428,20 +429,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
         }
 
         // Sort all the serialized utxos
-        Collections.sort(allUtxos, new Comparator<byte[]>() {
-            @Override
-            public int compare(byte[] a, byte[] b) {
-                if (a.length < b.length) return -1;
-                if (a.length > b.length) return 1;
-                // Equal length arrays
-                for (int i = 0; i < a.length; i++) {
-                    if (a[i] < b[i]) return -1;
-                    if (a[i] > b[i]) return 1;
-                }
-                // Equal length arrays with equal content
-                return 0;
-            }
-        });
+        Collections.sort(allUtxos, new ByteArrayComparator());
 
         // Find the length of the serialized UTXO set
         int utxoSetLength = 0;

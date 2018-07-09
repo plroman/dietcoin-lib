@@ -2,14 +2,15 @@ package dietcoin;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,9 +21,11 @@ import org.bitcoinj.core.AddressFormatException;
 import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.core.ScriptException;
 import org.bitcoinj.core.Sha256Hash;
+import org.bitcoinj.core.StoredBlock;
 import org.bitcoinj.core.TransactionOutPoint;
 import org.bitcoinj.core.UTXO;
 import org.bitcoinj.core.UTXOProviderException;
+import org.bitcoinj.core.Utils;
 import org.bitcoinj.script.Script;
 import org.bitcoinj.store.BlockStoreException;
 import org.bitcoinj.store.LevelDBFullPrunedBlockStore;
@@ -51,9 +54,11 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected enum KeyTypeExtended {
         CREATED, CHAIN_HEAD_SETTING, VERIFIED_CHAIN_HEAD_SETTING, VERSION_SETTING, HEADERS_ALL, UNDOABLEBLOCKS_ALL, HEIGHT_UNDOABLEBLOCKS, OPENOUT_ALL, ADDRESS_HASHINDEX,
         // Specific to Dietcoin
-        UTXO_SHARD_ALL, UTXO_SHARDING_POLICY
+        UTXO_SHARDING_POLICY, UTXO_SHARDS_LATEST, UTXO_SHARDS_VERSIONED, UTXO_SHARDS_HISTORY
     }
 
+    protected static final int DB_KEY_LENGTH_UTXO_SHARD = 1 + Sha256Hash.LENGTH; // enum ordinal + shard key
+    protected static final int DB_KEY_LENGTH_VERSIONED_UTXO_SHARD = 1 + Sha256Hash.LENGTH + 4; // enum ordinal + shard key + creation height
     private static final Logger log = LoggerFactory.getLogger(LevelDBShardedBlockStore.class);
 
     // LRU Cache for getUTXOShard
@@ -63,14 +68,21 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected Map<ByteBuffer, UTXOShard> utxoShardUncommittedCache;
     protected Set<ByteBuffer> utxoShardUncommittedDeletedCache;
 
+    // Versioning for shards, keep shards deleted in the last few blocks for cache and to send to diet nodes
+    private int shardMaxAge;
+    // Map<block height where the shard was removed, leveldb key to access shard>
+    private List<VersionedUTXOShard> versionedShards;
 
-    public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount) {
+
+    public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, int shardMaxAge) {
         super(params, filename, blockCount);
+        this.shardMaxAge = shardMaxAge;
     }
 
-    public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, long leveldbReadCache,
+    public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, int shardMaxAge, long leveldbReadCache,
             int leveldbWriteCache, int openOutCache, boolean instrument, int exitBlock) {
         super(params, filename, blockCount, leveldbReadCache, leveldbWriteCache, openOutCache, instrument, exitBlock);
+        this.shardMaxAge = shardMaxAge;
     }
 
     @Override
@@ -87,16 +99,10 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
     }
 
-    // Only kept here to make sure everything needed is implemented
     @Override
     protected void createNewStore(NetworkParameters params) throws BlockStoreException {
         super.createNewStore(params);
-    }
-
-    // Only kept here to make sure everything needed is implemented
-    @Override
-    public void close() throws BlockStoreException {
-        super.close();
+        versionedShards = new ArrayList<VersionedUTXOShard>();
     }
 
     @Override
@@ -107,19 +113,12 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         utxoCache = null;
     }
 
-    // Only kept here to make sure everything needed is implemented
     @Override
     protected void initFromDb() throws BlockStoreException {
         super.initFromDb();
-
-        // Read the sharding policy from storage
-        try {
-            byte[] policyBytes = batchGet(getKey(KeyTypeExtended.UTXO_SHARDING_POLICY));
-            ByteArrayInputStream bis = new ByteArrayInputStream(policyBytes);
-            PrefixShardingPolicy.deserializeFromStream(bis);
-        } catch (IOException e) {
-            throw new BlockStoreException("Error loading sharding policy from database: " + e);
-        }
+        readAndInitShardingPolicy();
+        readAndInitShardsHistory();
+        dumpVersionedUTXOShardsStats();
     }
 
     @Override
@@ -128,6 +127,12 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         utxoShardCache = new LRUShardCache(openOutCache, 0.75f);
         // Disable the legacy UTXO cache or force it to produce exceptions
         utxoCache = null;
+    }
+
+    // Only kept here to make sure everything needed is implemented
+    @Override
+    public void close() throws BlockStoreException {
+        super.close();
     }
 
     @Override
@@ -202,12 +207,25 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         super.abortDatabaseBatchWrite();
     }
 
+    public void readAndInitShardingPolicy() throws BlockStoreException {
+        beginMethod("readAndInitShardingPolicy");
+        try {
+            byte[] policyBytes = batchGet(getKey(KeyTypeExtended.UTXO_SHARDING_POLICY));
+            ByteArrayInputStream bis = new ByteArrayInputStream(policyBytes);
+            PrefixShardingPolicy.deserializeFromStream(bis);
+        } catch (IOException e) {
+            throw new BlockStoreException("Error loading sharding policy from database: " + e);
+        } finally {
+            endMethod("readAndInitShardingPolicy");
+        }
+    }
+
     public void setShardingPolicy(int keyLengthInBits) throws BlockStoreException {
+        PrefixShardingPolicy.setKeyLengthInBit(keyLengthInBits);
+
+        // Store the sharding policy
         beginMethod("setShardingPolicy");
         try {
-            PrefixShardingPolicy.setKeyLengthInBit(keyLengthInBits);
-
-            // Store the sharding policy
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             PrefixShardingPolicy.serializeToStream(bos);
             batchPut(getKey(KeyTypeExtended.UTXO_SHARDING_POLICY), bos.toByteArray());
@@ -218,6 +236,46 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
     }
 
+    public void readAndInitShardsHistory() throws BlockStoreException{
+        beginMethod("readAndInitShardsHistory");
+        try {
+            byte[] historyBytes = batchGet(getKey(KeyTypeExtended.UTXO_SHARDS_HISTORY));
+            ByteArrayInputStream bis = new ByteArrayInputStream(historyBytes);
+
+            byte[] arraySizeBytes = new byte[4];
+            if (bis.read(arraySizeBytes) != 4)
+                throw new EOFException();
+            int arraySize = (int) Utils.readUint32(arraySizeBytes, 0);
+
+            this.versionedShards = new ArrayList<VersionedUTXOShard>();
+            for (int i = 0; i < arraySize; i++) {
+                versionedShards.add(new VersionedUTXOShard(bis));
+            }
+        } catch (IOException e) {
+            throw new BlockStoreException("Error loading shards history from database: " + e);
+        } finally {
+            endMethod("readAndInitShardsHistory");
+        }
+    }
+
+    public void storeShardsHistory() throws BlockStoreException{
+        beginMethod("storeShardsHistory");
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+
+            Utils.uint32ToByteStreamLE(versionedShards.size(), bos);
+            for (VersionedUTXOShard shard : versionedShards) {
+                shard.serializeToStream(bos);
+            }
+
+            batchPut(getKey(KeyTypeExtended.UTXO_SHARDS_HISTORY), bos.toByteArray());
+        } catch (IOException e) {
+            throw new BlockStoreException("Error storing shards history to database: " + e);
+        } finally {
+            endMethod("storeShardsHistory");
+        }
+    }
+
     protected byte[] getKey(KeyTypeExtended keytype) {
         byte[] key = new byte[1];
         key[0] = (byte) keytype.ordinal();
@@ -225,9 +283,18 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     }
 
     protected ByteBuffer getUTXOShardDbKey(ByteBuffer shardKey) {
-        byte[] dbKey = new byte[1 + Sha256Hash.LENGTH];
-        dbKey[0] = (byte) KeyTypeExtended.UTXO_SHARD_ALL.ordinal();
+        byte[] dbKey = new byte[DB_KEY_LENGTH_UTXO_SHARD];
+        dbKey[0] = (byte) KeyTypeExtended.UTXO_SHARDS_LATEST.ordinal();
         System.arraycopy(shardKey.array(), 0, dbKey, 1, Sha256Hash.LENGTH);
+        return ByteBuffer.wrap(dbKey);
+    }
+
+    protected ByteBuffer getVersionedUTXOShardDbKey(ByteBuffer shardKey, int creationHeight) {
+        byte[] dbKey = new byte[DB_KEY_LENGTH_VERSIONED_UTXO_SHARD];
+        dbKey[0] = (byte) KeyTypeExtended.UTXO_SHARDS_VERSIONED.ordinal();
+        System.arraycopy(shardKey.array(), 0, dbKey, 1, Sha256Hash.LENGTH);
+        byte[] heightBytes = ByteBuffer.allocate(4).putInt(creationHeight).array();
+        System.arraycopy(heightBytes, 0, dbKey, 1 + Sha256Hash.LENGTH, 4);
         return ByteBuffer.wrap(dbKey);
     }
 
@@ -309,8 +376,61 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                 utxoShardUncommittedCache.remove(dbKey);
             }
             batchDelete(dbKey.array());
+
+            // Keep some history of shards, make sure not to version "incomplete" shards
+            // by overwriting an already versioned shard mid-block verification
+            ByteBuffer versionedDbKey = getVersionedUTXOShardDbKey(shard.getKey(), shard.getCreationBlockHeight());
+            if (getVersionedUTXOShard(versionedDbKey) == null) {
+                addVersionedUTXOShard(shard);
+            }
         } finally {
             endMethod("removeUTXOShard");
+        }
+    }
+
+    public UTXOShard getVersionedUTXOShard(ByteBuffer dbKey) throws BlockStoreException {
+        beginMethod("getVersionedUTXOShard");
+        try {
+            byte[] inbytes = batchGet(dbKey.array());
+            if (inbytes == null) {
+                return null;
+            }
+            ByteArrayInputStream bis = new ByteArrayInputStream(inbytes);
+            UTXOShard shard = new UTXOShard(getParams(), bis);
+            return shard;
+        } catch (DBException e) {
+            throw new BlockStoreException("Error getting versioned shard dbKey: " + dbKey.array(), e);
+        } catch (IOException e) {
+            throw new BlockStoreException("Error getting versioned shard dbKey: " + dbKey.array(), e);
+        } finally {
+            endMethod("getVersionedUTXOShard");
+        }
+    }
+
+    public void addVersionedUTXOShard(UTXOShard shard) throws BlockStoreException {
+        beginMethod("addVersionedUTXOShard");
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            try {
+                shard.serializeToStream(bos);
+            } catch (IOException e) {
+                throw new BlockStoreException("Error serializing utxo", e);
+            }
+            ByteBuffer dbKey = getVersionedUTXOShardDbKey(shard.getKey(), shard.getCreationBlockHeight());
+            batchPut(dbKey.array(), bos.toByteArray());
+            // Make it easily findable when cleaning up old shards
+            versionedShards.add(new VersionedUTXOShard(getVerifiedChainHead().getHeight(), dbKey));
+        } finally {
+            endMethod("addVersionedUTXOShard");
+        }
+    }
+
+    private void removeVersionedUTXOShard(ByteBuffer dbKey) throws BlockStoreException {
+        beginMethod("removeVersionedUTXOShard");
+        try {
+            batchDelete(dbKey.array());
+        } finally {
+            endMethod("removeVersionedUTXOShard");
         }
     }
 
@@ -324,8 +444,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                 return null;
             }
             TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), index, hash);
-            UTXO utxo = shard.getUTXO(outpoint);
-            return utxo;
+            return shard.getUTXO(outpoint);
         } finally {
             endMethod("getTransactionOutput");
         }
@@ -342,13 +461,14 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             ByteBuffer shardKey = PrefixShardingPolicy.getKeyFor(utxo.getHash());
             UTXOShard shard = getUTXOShard(shardKey);
             if (shard == null) {
-                shard = new UTXOShard(shardKey, verifiedChainHeadHash);
+                shard = new UTXOShard(shardKey, getVerifiedChainHead().getHeader().getHash(), getVerifiedChainHead().getHeight());
             } else {
                 // Remove the current version of the shard
                 removeUTXOShard(shard);
             }
             TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), utxo.getIndex(), utxo.getHash());
             shard.putUTXO(outpoint, utxo);
+            shard.updateCreationDate(getVerifiedChainHead().getHeader().getHash(), getVerifiedChainHead().getHeight());
             addUTXOShard(shard);
 
             // Populate the index (address, UTXO)
@@ -463,6 +583,41 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         return super.getOpenTransactionOutputs(addresses);
     }
 
+    @Override
+    public void setVerifiedChainHead(StoredBlock chainHead) throws BlockStoreException {
+        super.setVerifiedChainHead(chainHead);
+
+        // Ignore when opening database and setting the genesis block as chainhead before the constructor is finished
+        if (chainHead.getHeight() == 0) {
+            return;
+        }
+
+        beginMethod("setVerifiedChainHead");
+        try {
+            List<VersionedUTXOShard> shardsToRemove = new LinkedList<VersionedUTXOShard>();
+
+            // Find which shards to remove
+            int shardAgeLimit = getVerifiedChainHead().getHeight() - shardMaxAge;
+            for (VersionedUTXOShard shard : versionedShards) {
+                if (shard.getDeletionHeight() >= shardAgeLimit) {
+                    break;
+                }
+                shardsToRemove.add(shard);
+            }
+
+            // Cleanup too old shards when the chain
+            for (VersionedUTXOShard shard : shardsToRemove) {
+                versionedShards.remove(shard);
+                removeVersionedUTXOShard(shard.getDbKey());
+            }
+
+            // Update the stored list of versioned shards
+            storeShardsHistory();
+        } finally {
+            endMethod("setVerifiedChainHead");
+        }
+    }
+
     /**
      * Debug method to display stats on runtime of each method and cache hit rates etc..
      * */
@@ -519,20 +674,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
 
         // Sort all the serialized utxos
-        Collections.sort(allUtxos, new Comparator<byte[]>() {
-            @Override
-            public int compare(byte[] a, byte[] b) {
-                if (a.length < b.length) return -1;
-                if (a.length > b.length) return 1;
-                // Equal length arrays
-                for (int i = 0; i < a.length; i++) {
-                    if (a[i] < b[i]) return -1;
-                    if (a[i] > b[i]) return 1;
-                }
-                // Equal length arrays with equal content
-                return 0;
-            }
-        });
+        Collections.sort(allUtxos, new ByteArrayComparator());
 
         // Find the length of the serialized UTXO set
         int utxoSetLength = 0;
@@ -568,6 +710,22 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                 UTXOShard shard = getUTXOShard(shardKey);
                 if (shard == null) continue;
                 System.out.println(i + "\t" + shard.toString());
+            }
+        } catch (BlockStoreException e) {
+            log.error("Error getting a shard while dumping UTXO shard stats: ", e);
+        }
+    }
+
+    /**
+     * Debug method to display the size and the hash of each versioned UTXO shard, one line per shard
+     */
+    public void dumpVersionedUTXOShardsStats() {
+        try {
+            int i = -1;
+            for (VersionedUTXOShard versionedShard : versionedShards) {
+                i++;
+                System.out.println(i + "\t" + getVersionedUTXOShard(versionedShard.getDbKey())
+                + "\tdeletion height: " + versionedShard.getDeletionHeight());
             }
         } catch (BlockStoreException e) {
             log.error("Error getting a shard while dumping UTXO shard stats: ", e);
