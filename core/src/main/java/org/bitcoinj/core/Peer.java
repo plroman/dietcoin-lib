@@ -44,7 +44,9 @@ import javax.annotation.Nullable;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -86,6 +88,7 @@ public class Peer extends PeerSocketHandler {
         = new CopyOnWriteArrayList<ListenerRegistration<OnTransactionBroadcastListener>>();
     // Should the data requests from other nodes be ignored
     private boolean isServer;
+    private Peer remoteServer;
     // Whether to try and download blocks and transactions from this peer. Set to false by PeerGroup if not the
     // primary peer. This is to avoid redundant work and concurrency problems with downloading the same chain
     // in parallel.
@@ -248,6 +251,7 @@ public class Peer extends PeerSocketHandler {
         this.wallets = new CopyOnWriteArrayList<Wallet>();
         this.context = Context.get();
         this.isServer = false;
+        this.remoteServer = null;
 
         this.versionHandshakeFuture.addListener(new Runnable() {
             @Override
@@ -276,6 +280,7 @@ public class Peer extends PeerSocketHandler {
         this.versionMessage.appendToSubVer(thisSoftwareName, thisSoftwareVersion, null);
     }
 
+    /** Used to create a client peer and be a server for it **/
     public Peer(NetworkParameters params, AbstractBlockChain blockChain, PeerAddress peerAddress, String thisSoftwareName, String thisSoftwareVersion, boolean isServer) {
         this(params, blockChain, peerAddress, thisSoftwareName, thisSoftwareVersion);
         this.isServer = isServer;
@@ -876,7 +881,9 @@ public class Peer extends PeerSocketHandler {
                 } else if (item.type == InventoryItem.Type.Transaction) {
                     // No mempool and no relay set so these messages are ignored
                     // TODO DTC: implement mempool and relay set?
-                    log.warn("{}: Received an ansupported getdata on a transaction: {}", getAddress(), item.hash);
+                    if (remoteServer == null) {
+                        log.warn("{}: Received an unsupported getdata on a transaction: {}", getAddress(), item.hash);
+                    }
                     itemsNotFound.add(item);
                     continue;
                 } else if (item.type == InventoryItem.Type.Block || item.type == InventoryItem.Type.FilteredBlock) {
@@ -913,8 +920,54 @@ public class Peer extends PeerSocketHandler {
             }
         } finally {
             // Send the notfound message even if an exception is thrown
-            if (!itemsNotFound.isEmpty()) {
+            if (!itemsNotFound.isEmpty() && remoteServer == null) {
                 sendMessage(new NotFoundMessage(params, itemsNotFound));
+            }
+
+            // If in proxy mode, query the bitcoin-core server for missing items
+            if (!itemsNotFound.isEmpty() && remoteServer != null) {
+                // Send a getdata message per item, not ideal but the library already has a sendSingleGetData()
+                List<Future<Message>> replies = new LinkedList<Future<Message>>();
+                for (InventoryItem item: itemsNotFound) {
+                    GetDataMessage m = new GetDataMessage(params);
+                    m.addItem(item);
+                    replies.add(remoteServer.sendSingleGetData(m));
+                }
+
+                // Update the NotFound list by removing the forwarded items
+                List<InventoryItem> foundItems = new LinkedList<InventoryItem>();
+                for (Future<Message> reply : replies) {
+                    try {
+                        Message m = reply.get();
+                        sendMessage(m);
+
+                        InventoryItem item = null;
+                        if (m instanceof Transaction) {
+                            item = new InventoryItem(InventoryItem.Type.Transaction, m.getHash());
+                        } else if (m instanceof Block) {
+                            item = new InventoryItem(InventoryItem.Type.Block, m.getHash());
+                            sentBlocks = true;
+                        } else if (m instanceof FilteredBlock) {
+                            item = new InventoryItem(InventoryItem.Type.FilteredBlock, m.getHash());
+                            sentBlocks = true;
+                        }
+                        foundItems.add(item);
+                    } catch (InterruptedException e) {
+                        log.warn("{}: Error forwarding a reply from the remote server {}", getAddress(), remoteServer.getAddress());
+                        log.warn(e.getMessage());
+                    } catch (ExecutionException e) {
+                        log.warn("{}: Error forwarding a reply from the remote server {}", getAddress(), remoteServer.getAddress());
+                        log.warn(e.getMessage());
+                    }
+                }
+                log.info("{}: Received getdata with {} items unknown, remote server replied with {} items found.",
+                        itemsNotFound.size(), foundItems.size());
+
+                // Well, sometimes you're just unlucky
+                itemsNotFound.removeAll(foundItems);
+                if (!itemsNotFound.isEmpty()) {
+                    sendMessage(new NotFoundMessage(params, itemsNotFound));
+                }
             }
 
             // If blocks were sent (e.g., during a catchup), also send the hash of the head as bitcoin-core does
@@ -2053,5 +2106,10 @@ public class Peer extends PeerSocketHandler {
      */
     public void setDownloadTxDependencies(int depth) {
         vDownloadTxDependencyDepth = depth;
+    }
+
+    /** Sets the remote server used to forward queries to when acting as a proxy **/
+    public void setRemoteServer(Peer remoteServer) {
+        this.remoteServer = remoteServer;
     }
 }
