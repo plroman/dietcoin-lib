@@ -885,6 +885,7 @@ public class Peer extends PeerSocketHandler {
                         StoredUndoableBlock blockWithTx = store.getUndoBlock(item.hash);
                         if (storedBlock == null || blockWithTx == null) {
                             itemsNotFound.add(item);
+                            continue;
                         }
                         Block block = new Block(params, storedBlock.getHeader().cloneAsHeader(), blockWithTx.getTransactions());
 
