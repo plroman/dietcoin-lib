@@ -262,6 +262,11 @@ public class Peer extends PeerSocketHandler {
                 versionHandshakeComplete();
             }
         }, Threading.SAME_THREAD);
+
+        /** Dietcoin specific */
+        if (chain instanceof DietBlockChain) {
+            this.versionMessage.setServiceFlag(VersionMessage.NODE_DIETCOIN);
+        }
     }
 
     /**

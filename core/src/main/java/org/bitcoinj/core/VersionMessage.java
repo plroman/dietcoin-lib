@@ -41,6 +41,8 @@ public class VersionMessage extends Message {
     public static final int NODE_NETWORK = 1;
     /** A flag that denotes whether the peer supports the getutxos message or not. */
     public static final int NODE_GETUTXOS = 2;
+    /** A flag that denotes whether the peer supports the dietcoin protocol. */
+    public static final int NODE_DIETCOIN = 3;
 
     /**
      * The version number of the protocol spoken.
@@ -294,10 +296,16 @@ public class VersionMessage extends Message {
                 (localServices & NODE_GETUTXOS) == NODE_GETUTXOS;
     }
 
+    /** Returns true if the protocol version and service bits both indicate support for the getutxos message. */
+    public boolean isDietcoinSupported() {
+        return (localServices & NODE_DIETCOIN) == NODE_DIETCOIN;
+    }
+
     public void setServiceFlag(int flag) {
         switch (flag) {
         case NODE_NETWORK:
         case NODE_GETUTXOS:
+        case NODE_DIETCOIN:
             localServices = localServices | flag;
             break;
         default:
