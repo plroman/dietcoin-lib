@@ -7,11 +7,15 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 
 import org.bitcoinj.core.Utils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * This class contains the metadata needed to store and cleanup older versions of UTXO shards
  */
 public class VersionedUTXOShard implements Comparable<VersionedUTXOShard> {
+    private static final Logger log = LoggerFactory.getLogger(VersionedUTXOShard.class);
+
     private int deletionHeight;
     private ByteBuffer dbKey;
 

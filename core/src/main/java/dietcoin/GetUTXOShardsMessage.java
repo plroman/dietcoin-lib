@@ -1,70 +1,63 @@
 package dietcoin;
 
+import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.LinkedList;
 import java.util.List;
 
 import org.bitcoinj.core.Message;
-import org.bitcoinj.core.MessageSerializer;
 import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.core.ProtocolException;
 import org.bitcoinj.core.Sha256Hash;
 import org.bitcoinj.core.Utils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class GetUTXOShardsMessage extends Message {
+    private static final Logger log = LoggerFactory.getLogger(GetUTXOShardsMessage.class);
 
     private List<UTXOShard> shards;
 
+    /** Used when sending a message, works in pair with bitcoinSerializeToStream(). */
     public GetUTXOShardsMessage(NetworkParameters params, Collection<UTXOShard> shards) {
         super(params);
-        this.shards = factoryListUTXOShard(shards);
+        this.shards = new LinkedList<UTXOShard>(shards);
     }
 
+    @Override
+    protected void bitcoinSerializeToStream(OutputStream stream) throws IOException {
+        Utils.uint32ToByteStreamLE(shards.size(), stream);
+        for (UTXOShard shard : shards) {
+            stream.write(Utils.reverseBytes(shard.getKey().array()));
+            stream.write(shard.getCreationBlockHash().getReversedBytes());
+        }
+    }
+
+    /** Used when receiving a message, works in pair with parse(). */
     public GetUTXOShardsMessage(NetworkParameters params, byte[] payloadBytes) {
         super(params, payloadBytes, 0);
     }
 
-    public GetUTXOShardsMessage(NetworkParameters params, byte[] payload, int offset, int protocolVersion)
-            throws ProtocolException {
-        super(params, payload, offset, protocolVersion);
-        // TODO Auto-generated constructor stub
-    }
-
-    public GetUTXOShardsMessage(NetworkParameters params, byte[] payload, int offset, int protocolVersion,
-            MessageSerializer serializer, int length) throws ProtocolException {
-        super(params, payload, offset, protocolVersion, serializer, length);
-        // TODO Auto-generated constructor stub
-    }
-
-    public GetUTXOShardsMessage(NetworkParameters params, byte[] payload, int offset) throws ProtocolException {
-        super(params, payload, offset);
-        // TODO Auto-generated constructor stub
-    }
-
-    public GetUTXOShardsMessage(NetworkParameters params, byte[] payload, int offset, MessageSerializer serializer,
-            int length) throws ProtocolException {
-        super(params, payload, offset, serializer, length);
-        // TODO Auto-generated constructor stub
-    }
-
-    private List<UTXOShard> factoryListUTXOShardEmpty() {
-        return factoryListUTXOShard(null);
-    }
-
-    private List<UTXOShard> factoryListUTXOShard(Collection<UTXOShard> dolly) {
-        return new LinkedList<UTXOShard>(dolly);
-    }
-
     @Override
     protected void parse() throws ProtocolException {
-        shards = factoryListUTXOShardEmpty();
+        // Read the shards requested by a node.
+        // - 4B nbShards
+        //     - 32B key of shard #1
+        //     - 32B date of shard #1
+        //     ...
+        shards = new LinkedList<UTXOShard>();
         long nbShards = readUint32();
         for (int i = 0; i < nbShards; i++) {
-            ByteBuffer key = ByteBuffer.wrap(Utils.reverseBytes(readBytes(32)));
+            ByteBuffer key = ByteBuffer.wrap(Utils.reverseBytes(readBytes(Sha256Hash.LENGTH)));
             Sha256Hash creationDate = readHash();
-          shards.add(new UTXOShard(key, creationDate));
+            shards.add(new UTXOShard(key, creationDate));
         }
+        length = cursor;
     }
 
+    public List<UTXOShard> getShards() {
+        return shards;
+    }
 }

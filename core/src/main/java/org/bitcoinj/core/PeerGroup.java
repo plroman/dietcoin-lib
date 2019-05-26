@@ -443,13 +443,14 @@ public class PeerGroup implements TransactionBroadcaster {
         bloomFilterMerger = new FilterMerger(DEFAULT_BLOOM_FILTER_FP_RATE);
         vMinRequiredProtocolVersion = params.getProtocolVersionNum(NetworkParameters.ProtocolVersion.BLOOM_FILTER);
 
-        // Dietcoin,
+        /** Dietcoin specific */
         if (chain instanceof DietBlockChain) {
             final DietBlockChain chain2 = (DietBlockChain) chain;
             addBlocksDownloadedEventListener(new BlocksDownloadedEventListener() {
                 @Override
                 public void onBlocksDownloaded(Peer peer, Block block, FilteredBlock filteredBlock, int blocksLeft) {
                     if (blocksLeft == 0) {
+                        // Start the full verification of blocks once the entire chain is downloaded
                         chain2.onChainDownloadComplete(peer);
                     }
                 }

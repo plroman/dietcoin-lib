@@ -53,7 +53,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     // Copied from LevelDBFullPrunedBlockStore.KeyType, fastest way to inherit an enum
     protected enum KeyTypeExtended {
         CREATED, CHAIN_HEAD_SETTING, VERIFIED_CHAIN_HEAD_SETTING, VERSION_SETTING, HEADERS_ALL, UNDOABLEBLOCKS_ALL, HEIGHT_UNDOABLEBLOCKS, OPENOUT_ALL, ADDRESS_HASHINDEX,
-        // Specific to Dietcoin
+        /** Dietcoin specific */
         UTXO_SHARDING_POLICY, UTXO_SHARDS_LATEST, UTXO_SHARDS_VERSIONED, UTXO_SHARDS_HISTORY
     }
 
@@ -70,7 +70,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
 
     // Versioning for shards, keep shards deleted in the last few blocks for cache and to send to diet nodes
     private int shardMaxAge;
-    // Map<block height where the shard was removed, leveldb key to access shard>
+    // Ordered queue of versionedShards(dbey, deletion height)
     private List<VersionedUTXOShard> versionedShards;
 
 
@@ -289,11 +289,11 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         return ByteBuffer.wrap(dbKey);
     }
 
-    protected ByteBuffer getVersionedUTXOShardDbKey(ByteBuffer shardKey, int creationHeight) {
+    protected ByteBuffer getVersionedUTXOShardDbKey(ByteBuffer shardKey, int deletionHeight) {
         byte[] dbKey = new byte[DB_KEY_LENGTH_VERSIONED_UTXO_SHARD];
         dbKey[0] = (byte) KeyTypeExtended.UTXO_SHARDS_VERSIONED.ordinal();
         System.arraycopy(shardKey.array(), 0, dbKey, 1, Sha256Hash.LENGTH);
-        byte[] heightBytes = ByteBuffer.allocate(4).putInt(creationHeight).array();
+        byte[] heightBytes = ByteBuffer.allocate(4).putInt(deletionHeight).array();
         System.arraycopy(heightBytes, 0, dbKey, 1 + Sha256Hash.LENGTH, 4);
         return ByteBuffer.wrap(dbKey);
     }
@@ -379,7 +379,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
 
             // Keep some history of shards, make sure not to version "incomplete" shards
             // by overwriting an already versioned shard mid-block verification
-            ByteBuffer versionedDbKey = getVersionedUTXOShardDbKey(shard.getKey(), shard.getCreationBlockHeight());
+            ByteBuffer versionedDbKey = getVersionedUTXOShardDbKey(shard.getKey(), getVerifiedChainHead().getHeight() + 1);
             if (getVersionedUTXOShard(versionedDbKey) == null) {
                 addVersionedUTXOShard(shard);
             }
@@ -416,7 +416,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             } catch (IOException e) {
                 throw new BlockStoreException("Error serializing utxo", e);
             }
-            ByteBuffer dbKey = getVersionedUTXOShardDbKey(shard.getKey(), shard.getCreationBlockHeight());
+            ByteBuffer dbKey = getVersionedUTXOShardDbKey(shard.getKey(), getVerifiedChainHead().getHeight() + 1);
             batchPut(dbKey.array(), bos.toByteArray());
             // Make it easily findable when cleaning up old shards
             versionedShards.add(new VersionedUTXOShard(getVerifiedChainHead().getHeight(), dbKey));
@@ -431,6 +431,46 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             batchDelete(dbKey.array());
         } finally {
             endMethod("removeVersionedUTXOShard");
+        }
+    }
+
+    /**
+     * Find the shard with the given shard (hash, creationDate) such that creationDate < queryDate and no other shard has a higher creationDate.
+     * @param hash identifier of the shard
+     * @param queryDate most recent possible creationDate for the shard
+     * @return desired shard or null if not found
+     * @throws BlockStoreException
+     * @throws UTXOProviderException
+     */
+    public UTXOShard getMostFittingShard(ByteBuffer shardKey, Sha256Hash queryDate) throws BlockStoreException, UTXOProviderException {
+        beginMethod("getMostFittingShard");
+        try {
+            // Asking for shards from blocks we haven't received yet
+            StoredBlock b = get(queryDate);
+            if (b == null) {
+                return null;
+            }
+            int queryHeight = get(queryDate).getHeight();
+
+            // Most recent shard?
+            UTXOShard reply = getUTXOShard(shardKey);
+            if (queryHeight >= reply.getCreationBlockHeight()) {
+                return reply;
+            }
+
+            // Unlucky, see if it's in the stored versioned shards
+            for (int deletionHeight = queryHeight + 1; deletionHeight >= (getChainHeadHeight() - shardMaxAge) && deletionHeight <= getVerifiedChainHead().getHeight(); deletionHeight++) {
+                ByteBuffer versionedDbKey = getVersionedUTXOShardDbKey(shardKey, deletionHeight);
+                reply = getVersionedUTXOShard(versionedDbKey);
+                if (reply != null) {
+                    return reply;
+                }
+            }
+
+            // Not in store, must be too old shard
+            return null;
+        } finally {
+            endMethod("getMostFittingShard");
         }
     }
 
@@ -592,26 +632,22 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             return;
         }
 
+        // Remove shards that passed the age limit and update the stored list of versioned shards
         beginMethod("setVerifiedChainHead");
         try {
             List<VersionedUTXOShard> shardsToRemove = new LinkedList<VersionedUTXOShard>();
-
-            // Find which shards to remove
             int shardAgeLimit = getVerifiedChainHead().getHeight() - shardMaxAge;
             for (VersionedUTXOShard shard : versionedShards) {
-                if (shard.getDeletionHeight() >= shardAgeLimit) {
+                if (shard.getDeletionHeight() > shardAgeLimit) {
                     break;
                 }
                 shardsToRemove.add(shard);
             }
-
-            // Cleanup too old shards when the chain
             for (VersionedUTXOShard shard : shardsToRemove) {
                 versionedShards.remove(shard);
                 removeVersionedUTXOShard(shard.getDbKey());
             }
 
-            // Update the stored list of versioned shards
             storeShardsHistory();
         } finally {
             endMethod("setVerifiedChainHead");

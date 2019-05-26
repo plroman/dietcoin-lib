@@ -21,6 +21,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import dietcoin.GetUTXOShardsMessage;
+import dietcoin.UTXOShardsMessage;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -74,6 +75,9 @@ public class BitcoinSerializer extends MessageSerializer {
         names.put(RejectMessage.class, "reject");
         names.put(GetUTXOsMessage.class, "getutxos");
         names.put(UTXOsMessage.class, "utxos");
+        /** Dietcoin specific */
+        names.put(GetUTXOShardsMessage.class, "getshards"); // Max 12 char, "getutxoshards" is 13 long
+        names.put(UTXOShardsMessage.class, "shards");
     }
 
     /**
@@ -234,8 +238,12 @@ public class BitcoinSerializer extends MessageSerializer {
             return new UTXOsMessage(params, payloadBytes);
         } else if (command.equals("getutxos")) {
             return new GetUTXOsMessage(params, payloadBytes);
-        } else if (command.equals("getutxoshards")) {
+
+        /** Dietcoin specific */
+        } else if (command.equals("getshards")) {
             return new GetUTXOShardsMessage(params, payloadBytes);
+        } else if (command.equals("shards")) {
+            return new UTXOShardsMessage(params, payloadBytes);
         } else {
             log.warn("No support for deserializing message with name {}", command);
             return new UnknownMessage(params, command, payloadBytes);

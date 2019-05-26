@@ -13,11 +13,15 @@ import org.bitcoinj.core.Sha256Hash;
 import org.bitcoinj.core.Transaction;
 import org.bitcoinj.core.TransactionOutPoint;
 import org.bitcoinj.core.Utils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Policy where the first k bits of a transaction hash determines the shard a transaction output belongs to.
  */
 public class PrefixShardingPolicy {
+    private static final Logger log = LoggerFactory.getLogger(PrefixShardingPolicy.class);
+
     /** Key length in bits */
     private static int keyLength;
     private static byte[] keyMask;

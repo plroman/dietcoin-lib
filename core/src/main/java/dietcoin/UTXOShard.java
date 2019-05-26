@@ -11,18 +11,22 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
+import org.bitcoinj.core.Coin;
+import org.bitcoinj.core.Message;
 import org.bitcoinj.core.NetworkParameters;
+import org.bitcoinj.core.ProtocolException;
 import org.bitcoinj.core.Sha256Hash;
 import org.bitcoinj.core.TransactionOutPoint;
 import org.bitcoinj.core.UTXO;
 import org.bitcoinj.core.Utils;
+import org.bitcoinj.script.Script;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class UTXOShard {
+public class UTXOShard extends Message {
     public static final int LENGTH_REQUEST = 32 + 32; // Only key and creationBlockHash, utxos is empty
 
-    private static final Logger log = LoggerFactory.getLogger(LevelDBShardedBlockStore.class);
+    private static final Logger log = LoggerFactory.getLogger(UTXOShard.class);
 
     private ByteBuffer key;
     private Sha256Hash creationBlockHash;
@@ -34,28 +38,84 @@ public class UTXOShard {
     private Sha256Hash hash;
     private boolean hashToDate;
 
-    /**
-     *  Used to create a shard request to another node.
-     */
+
+    /** Used to create a shard query when sending/receiving it. */
     public UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash) {
         this(key, creationBlockHash, -1, new TreeMap<TransactionOutPoint, UTXO>());
     }
 
-    /**
-     *  Used when receiving a shard from another node.
-     */
-    public UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash, Map<TransactionOutPoint, UTXO> utxos) {
-        this(key, creationBlockHash, -1, utxos);
+    @Override
+    protected void bitcoinSerializeToStream(OutputStream stream) throws IOException {
+        stream.write(Utils.reverseBytes(getKey().array()));
+        stream.write(getCreationBlockHash().getReversedBytes());
+        Utils.uint32ToByteStreamLE(getCreationBlockHeight(), stream);
+        Utils.uint32ToByteStreamLE(utxos.size(), stream);
+        for (UTXO utxo : utxos.values()) {
+            stream.write(utxo.getHash().getReversedBytes());
+            Utils.uint32ToByteStreamLE(utxo.getIndex(), stream);
+            Utils.int64ToByteStreamLE(utxo.getValue().getValue(), stream);
+            Utils.uint32ToByteStreamLE(utxo.getHeight(), stream);
+            stream.write(new byte[]{utxo.isCoinbase() ? (byte) 1 : 0});
+            byte[] script = utxo.getScript().getProgram();
+            Utils.uint32ToByteStreamLE(script.length, stream);
+            stream.write(script);
+        }
     }
 
-    /**
-     *  Used to create an empty shard.
-     */
+    /** Used when receiving a shard, works in pair with parse(). */
+    public UTXOShard(NetworkParameters params, byte[] payloadBytes) {
+        super(params, payloadBytes, 0);
+    }
+
+    public UTXOShard(NetworkParameters params, byte[] payloadBytes, int offset) {
+        super(params, payloadBytes, offset);
+    }
+
+    @Override
+    protected void parse() throws ProtocolException {
+        // Read a shard with its metadata (key, date) and data (UTXOs)
+        // - 32B key of shard
+        // - 32B block creation hash of shard
+        // - 32B block creation height of shard
+        // - 4B nbUTXOs in shard
+        //     - xB UTXO #1
+        //     ...
+        int initialCursor = cursor;
+        try {
+            key = ByteBuffer.wrap(Utils.reverseBytes(readBytes(Sha256Hash.LENGTH)));
+            creationBlockHash = readHash();
+            creationBlockHeight = (int) readUint32();
+            long nbUtxos = readUint32();
+            utxos = new TreeMap<TransactionOutPoint, UTXO>();
+            for (int i = 0; i < nbUtxos; i++) {
+                // TODO: move that to UTXO.parse() instead?
+                Sha256Hash txHash = readHash();
+                long index = readUint32();
+                Coin value = Coin.valueOf(readInt64());
+                int height = (int) readUint32();
+                boolean coinbase = readBytes(1)[0] == 1;
+                int scriptLength = (int) readUint32();
+                Script script = new Script(readBytes(scriptLength));
+
+                TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), index, txHash);
+                UTXO utxo = new UTXO(txHash, index, value, height, coinbase, script);
+                putUTXO(outpoint, utxo);
+
+            }
+            updateHash();
+            length = cursor - initialCursor;
+        } catch (IOException e) {
+            log.error("Error deserializing a UTXO shard: {}", e.getMessage());
+            throw new ProtocolException(e);
+        }
+    }
+
+    /** Used to create an empty shard to fill later. */
     public UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash, int creationBlockHeight) {
         this(key, creationBlockHash, creationBlockHeight, new TreeMap<TransactionOutPoint, UTXO>());
     }
 
-    public UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash, int creationBlockHeight, Map<TransactionOutPoint, UTXO> utxos) {
+    private UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash, int creationBlockHeight, Map<TransactionOutPoint, UTXO> utxos) {
         this.key = key;
         this.creationBlockHash = creationBlockHash;
         this.creationBlockHeight = creationBlockHeight;
@@ -68,6 +128,7 @@ public class UTXOShard {
         }
     }
 
+    /** Used for database serializing, works in pair with serializeToStream(). */
     public UTXOShard(NetworkParameters params, InputStream in) throws IOException {
         byte[] hashBytes = new byte[Sha256Hash.LENGTH];
         if (in.read(hashBytes) != Sha256Hash.LENGTH)
@@ -126,9 +187,7 @@ public class UTXOShard {
         }
     }
 
-    /**
-     * Computes the shard hash only when needed.
-     */
+    /** Computes the shard hash only when needed. */
     private void updateHash() throws IOException {
         if (!hashToDate) {
             hash = computeHash();
@@ -148,9 +207,7 @@ public class UTXOShard {
         return Sha256Hash.twiceOf(bos.toByteArray());
     }
 
-    /**
-     *  Two shards are equal if they have the same key and are generated from the same block hash (creation date)
-     */
+    /** Two shards are equal if they have the same key and are generated from the same block hash (creation date). */
     @Override
     public boolean equals(Object obj) {
         if (this == obj) return true;
@@ -178,6 +235,7 @@ public class UTXOShard {
         } catch (IOException e) {
             log.error("Error serializing a UTXO shard, key: " + key.array(), e);
         }
+        sb.append("\tcreation height: ").append(getCreationBlockHeight());
         return sb.toString();
     }
 
@@ -193,9 +251,7 @@ public class UTXOShard {
         return creationBlockHeight;
     }
 
-    /**
-     * Used when versioning shards to update the current shard creation date without creating a new shard.
-     */
+    /** Used when versioning shards to update the current shard creation date without creating a new shard. */
     public void updateCreationDate(Sha256Hash creationBlockHash, int creationBlockHeight) {
         this.creationBlockHash = creationBlockHash;
         this.creationBlockHeight = creationBlockHeight;
