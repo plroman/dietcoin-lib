@@ -100,10 +100,11 @@ public class Peer extends PeerSocketHandler {
     private final VersionMessage versionMessage;
     // Maximum depth up to which pending transaction dependencies are downloaded, or 0 for disabled.
     private volatile int vDownloadTxDependencyDepth;
-    // How many block messages the peer has announced to us. Peers only announce blocks that attach to their best chain
-    // so we can use this to calculate the height of the peers chain, by adding it to the initial height in the version
-    // message. This method can go wrong if the peer re-orgs onto a shorter (but harder) chain, however, this is rare.
-    private final AtomicInteger blocksAnnounced = new AtomicInteger();
+    // Contains the hashes received in inventory messages. A set is used since the same hash can be received multiple
+    // times. The computation to obtain the current best height of the peer is explained in getBestHeight().
+    // This method can go wrong if the peer re-orgs onto a shorter (but harder) chain, however, this is rare.
+    private final Set<Sha256Hash> blocksAnnouncedToDownload = new HashSet<Sha256Hash>();
+    private final AtomicInteger blocksAnnouncedDownloaded = new AtomicInteger();
     // Each wallet added to the peer will be notified of downloaded transaction data.
     private final CopyOnWriteArrayList<Wallet> wallets;
     // A time before which we only download block headers, after that point we download block bodies.
@@ -1378,7 +1379,28 @@ public class Peer extends PeerSocketHandler {
         // It is possible for the peer block height difference to be negative when blocks have been solved and broadcast
         // since the time we first connected to the peer. However, it's weird and unexpected to receive a callback
         // with negative "blocks left" in this case, so we clamp to zero so the API user doesn't have to think about it.
-        final int blocksLeft = Math.max(0, (int) vPeerVersionMessage.bestHeight - checkNotNull(blockChain).getBestChainHeight());
+
+        final int blocksLeft;
+        lock.lock();
+        try {
+            // Update the remote peer's best height if the height of the received block is greater than it
+            // Don't blindly increment because of the inv message containing the hash of the peer's chain tip
+            try {
+                if (blocksAnnouncedToDownload.remove(block.getHash())) {
+                    if (blockChain.getBlockStore().get(block.getHash()).getHeight() > getBestHeight()) {
+                        blocksAnnouncedDownloaded.incrementAndGet();
+                    }
+                }
+            } catch (BlockStoreException e) {
+                // Failing to update the peer's best height doesn't seem worthy of nuking the process with a RuntimeException
+                log.error("{}: Cannot access store to update peer's best height", getAddress());
+            }
+
+            blocksLeft = Math.max(0, (int) getBestHeight() - checkNotNull(blockChain).getBestChainHeight());
+        } finally {
+            lock.unlock();
+        }
+
         for (final ListenerRegistration<BlocksDownloadedEventListener> registration : blocksDownloadedEventListeners) {
             registration.executor.execute(new Runnable() {
                 @Override
@@ -1418,10 +1440,10 @@ public class Peer extends PeerSocketHandler {
             // chain, so count it. This way getBestChainHeight() can be accurate.
             if (downloadData && blockChain != null) {
                 if (!blockChain.isOrphan(blocks.get(0).hash)) {
-                    blocksAnnounced.incrementAndGet();
+                    blocksAnnouncedToDownload.add(blocks.get(0).hash);
                 }
             } else {
-                blocksAnnounced.incrementAndGet();
+                blocksAnnouncedToDownload.add(blocks.get(0).hash);
             }
         }
 
@@ -1909,10 +1931,18 @@ public class Peer extends PeerSocketHandler {
     }
 
     /**
-     * @return the height of the best chain as claimed by peer: sum of its ver announcement and blocks announced since.
+     * @return the height of the best chain as claimed by peer: sum of its ver announcement, blocks greater than the initial
+     * announced height, and blocks announced but not yet downloaded.
      */
     public long getBestHeight() {
-        return vPeerVersionMessage.bestHeight + blocksAnnounced.get();
+        // The version message only contains the number of blocks in the peer's chain, not the hash of the chain tip.
+        // So while catching up to the peer's chain tip, we need to ignore the inv messages containing the hash of its chain tip
+        // as to not count that block twice. This assumes the reception of at least one such inv message.
+        long out = vPeerVersionMessage.bestHeight + blocksAnnouncedDownloaded.get() + blocksAnnouncedToDownload.size();
+        if (blockChain.getBestChainHeight() < vPeerVersionMessage.bestHeight && blocksAnnouncedToDownload.size() > 0) {
+            out--;
+        }
+        return out;
     }
 
     /**
@@ -2113,7 +2143,7 @@ public class Peer extends PeerSocketHandler {
                 throw new ProtocolException("Called a dietcoin feature while not being initialized as a dietcoin node.");
             }
             if (!getPeerVersionMessage().isDietcoinSupported()) {
-                log.error("{}: Remote peer does not support the dietcoin protocol.", this);
+                log.error("{}: Remote peer does not support the dietcoin protocol.", getAddress());
                 return null;
             }
 
