@@ -6,13 +6,21 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.BitSet;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Set;
 
+import org.bitcoinj.core.Block;
 import org.bitcoinj.core.Sha256Hash;
+import org.bitcoinj.core.StoredUndoableBlock;
 import org.bitcoinj.core.Transaction;
+import org.bitcoinj.core.TransactionInput;
 import org.bitcoinj.core.TransactionOutPoint;
+import org.bitcoinj.core.UTXO;
 import org.bitcoinj.core.Utils;
+import org.bitcoinj.store.BlockStoreException;
+import org.bitcoinj.store.FullPrunedBlockStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,7 +35,7 @@ public class PrefixShardingPolicy {
     private static byte[] keyMask;
 
     /**
-     *  Apply the sharding policy to the transaction input to get its shard key
+     * Apply the sharding policy to the transaction input to get its shard key
      * Helper for getKeyFor(Sha256Hash).
      */
     public static ByteBuffer getKeyFor(TransactionOutPoint outpoint) {
@@ -35,15 +43,15 @@ public class PrefixShardingPolicy {
     }
 
     /**
-     *  Apply the sharding policy to the transaction to get its shard key.
-     *  Helper for getKeyFor(Sha256Hash).
+     * Apply the sharding policy to the transaction to get its shard key.
+     * Helper for getKeyFor(Sha256Hash).
      */
     public static ByteBuffer getKeyFor(Transaction tx) {
         return getKeyFor(tx.getHash());
     }
 
     /**
-     *  Apply the sharding policy to the first keyLength bytes of the given hash
+     * Apply the sharding policy to the first keyLength bytes of the given hash
      * @param hash A transaction hash
      * @return The shard key this transaction hash belongs to
      */
@@ -58,8 +66,69 @@ public class PrefixShardingPolicy {
     }
 
     /**
-     *  Generate all the possible keys for the set key length.
-     *  @return List of all shard keys.
+     * Apply the sharding policy to all the transactions of a block.
+     * @param block A block containing transactions.
+     * @return Set of shard keys needed to verify a block, null if given a header.
+     */
+    public static Set<ByteBuffer> getAllKeysFor(Block block) {
+        if (block == null) {
+            return null;
+        }
+        return getAllKeysFor(block.getTransactions());
+    }
+
+    /**
+     * Apply the sharding policy to all the transactions of a block stored in database.
+     * @param blockHash The hash of a block stored in the database.
+     * @param store A database storing transactions or UTXOs.
+     * @return Set of shard keys needed to verify a block, null if not found in the store.
+     * @throws BlockStoreException
+     */
+    @SuppressWarnings("deprecation")
+    public static Set<ByteBuffer> getAllKeysFor(Sha256Hash blockHash, FullPrunedBlockStore store) throws BlockStoreException {
+        if (store == null) {
+            return null;
+        }
+        StoredUndoableBlock undoBlock = store.getUndoBlock(blockHash);
+        if (undoBlock == null) {
+            return null;
+        }
+
+        if (undoBlock.getTxOutChanges() == null) {
+            // New way of storing txs in database
+            return getAllKeysFor(undoBlock.getTransactions());
+        } else {
+            // Old way of storing txs in database, could it even happen?
+            log.warn("Using the old transaction storage format when computing UTXO shard keys.");
+            Set<ByteBuffer> keys = new HashSet<ByteBuffer>();
+            for (UTXO utxo : undoBlock.getTxOutChanges().txOutsSpent) {
+                keys.add(PrefixShardingPolicy.getKeyFor(utxo.getHash()));
+            }
+            for (UTXO utxo : undoBlock.getTxOutChanges().txOutsCreated) {
+                keys.add(PrefixShardingPolicy.getKeyFor(utxo.getHash()));
+            }
+            return keys;
+        }
+    }
+
+    private static Set<ByteBuffer> getAllKeysFor(List<Transaction> transactions) {
+        if (transactions == null) {
+            return null;
+        }
+        Set<ByteBuffer> keys = new HashSet<ByteBuffer>();
+        for (Transaction tx : transactions) {
+            for (TransactionInput input : tx.getInputs()) {
+                keys.add(PrefixShardingPolicy.getKeyFor(input.getOutpoint()));
+            }
+            // For the output(s)
+            keys.add(PrefixShardingPolicy.getKeyFor(tx.getHash()));
+        }
+        return keys;
+    }
+
+    /**
+     * Generate all the possible keys for the set key length.
+     * @return List of all shard keys.
      */
     public static List<ByteBuffer> generateAllKeys() {
         List<ByteBuffer> allKeys = new LinkedList<ByteBuffer>();
