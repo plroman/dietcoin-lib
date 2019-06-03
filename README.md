@@ -32,7 +32,7 @@ The library is in core/ and you can use the class DietExample to debug the libra
 
     $ cd examples/
     $ gradle shadowjar
-    $ java -jar build/libs/bitcoinj-examples-all.jar
+    $ java -jar build/libs/bitcoinj-examples*.jar
 
 #### Switching back from gradle to maven
 
