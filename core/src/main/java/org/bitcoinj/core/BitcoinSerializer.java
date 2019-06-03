@@ -20,6 +20,7 @@ package org.bitcoinj.core;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import dietcoin.GetUTXOShardsForBlockMessage;
 import dietcoin.GetUTXOShardsMessage;
 import dietcoin.UTXOShardsMessage;
 
@@ -77,6 +78,7 @@ public class BitcoinSerializer extends MessageSerializer {
         names.put(UTXOsMessage.class, "utxos");
         /** Dietcoin specific */
         names.put(GetUTXOShardsMessage.class, "getshards"); // Max 12 char, "getutxoshards" is 13 long
+        names.put(GetUTXOShardsForBlockMessage.class, "getshardsblk");
         names.put(UTXOShardsMessage.class, "shards");
     }
 
@@ -242,8 +244,11 @@ public class BitcoinSerializer extends MessageSerializer {
         /** Dietcoin specific */
         } else if (command.equals("getshards")) {
             return new GetUTXOShardsMessage(params, payloadBytes);
+        } else if (command.equals("getshardsblk")) {
+            return new GetUTXOShardsForBlockMessage(params, payloadBytes);
         } else if (command.equals("shards")) {
             return new UTXOShardsMessage(params, payloadBytes);
+
         } else {
             log.warn("No support for deserializing message with name {}", command);
             return new UnknownMessage(params, command, payloadBytes);

@@ -34,8 +34,10 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 
 import dietcoin.DietBlockChain;
+import dietcoin.GetUTXOShardsForBlockMessage;
 import dietcoin.GetUTXOShardsMessage;
 import dietcoin.LevelDBShardedBlockStore;
+import dietcoin.PrefixShardingPolicy;
 import dietcoin.UTXOShard;
 import dietcoin.UTXOShardsMessage;
 import net.jcip.annotations.GuardedBy;
@@ -43,6 +45,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.annotation.Nullable;
+
+import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -555,9 +559,12 @@ public class Peer extends PeerSocketHandler {
 
         /** Dietcoin specific */
         } else if (m instanceof GetUTXOShardsMessage) {
-            processGetUTXOShardsMessage((GetUTXOShardsMessage) m);
+            processGetUTXOShardsMessages(m);
+        } else if (m instanceof GetUTXOShardsForBlockMessage) {
+            processGetUTXOShardsMessages(m);
         } else if (m instanceof UTXOShardsMessage) {
             processUTXOShardsMessage((UTXOShardsMessage) m);
+
         } else if (m instanceof RejectMessage) {
             log.error("{} {}: Received {}", this, getPeerVersionMessage().subVer, m);
         } else {
@@ -2136,6 +2143,19 @@ public class Peer extends PeerSocketHandler {
      * @return A future containing the reply from the remote peer
      */
     public ListenableFuture<List<UTXOShard>> getUTXOShards(Collection<UTXOShard> shards) {
+        return getUTXOShards(null, shards);
+    }
+
+    /**
+     * Query the remote peer for all the shards affected by a block.
+     * @param blockHash Hash of the block of interest
+     * @return A future containing the requested shards
+     */
+    public ListenableFuture<List<UTXOShard>> getUTXOShardsForBlock(Sha256Hash blockHash) {
+        return getUTXOShards(blockHash, null);
+    }
+
+    private ListenableFuture<List<UTXOShard>> getUTXOShards(Sha256Hash blockHash, Collection<UTXOShard> shards) {
         lock.lock();
         SettableFuture<List<UTXOShard>> future = SettableFuture.create();
         try {
@@ -2146,24 +2166,32 @@ public class Peer extends PeerSocketHandler {
                 log.error("{}: Remote peer does not support the dietcoin protocol.", getAddress());
                 return null;
             }
-
             if (getUTXOShardsFutures == null) {
                 getUTXOShardsFutures = new LinkedList<SettableFuture<List<UTXOShard>>>();
             }
             getUTXOShardsFutures.add(future);
         } finally {
-            sendMessage(new GetUTXOShardsMessage(params, shards));
+            if (blockHash != null) {
+                sendMessage(new GetUTXOShardsForBlockMessage(params, blockHash));
+            } else {
+                sendMessage(new GetUTXOShardsMessage(params, shards));
+            }
             lock.unlock();
         }
         return future;
     }
 
     /**
-     * Process a query for specific UTXO shards.
+     * Process a query for specific UTXO shards or all the UTXO shards modified by a block.
      */
-    protected void processGetUTXOShardsMessage(GetUTXOShardsMessage m) {
+    private void processGetUTXOShardsMessages(Message m) {
+        if (!(m instanceof GetUTXOShardsMessage || m instanceof GetUTXOShardsForBlockMessage)) {
+            log.warn("{}: Wrong method call, can only work with GetUTXOShardsMessage or GetUTXOShardsForBlockMessage", getAddress());
+        }
+        String name = (m instanceof GetUTXOShardsMessage) ? "getutxoshards" : "getutxoshardsblk";
+
         if (!getVersionMessage().isDietcoinSupported()) {
-            log.warn("{}: Received a getutxoshards message while not being initialized as a dietcoin node.", this);
+            log.warn("{}: Received a {} message while not being initialized as a dietcoin node.", getAddress(), name);
             return;
         }
 
@@ -2171,22 +2199,50 @@ public class Peer extends PeerSocketHandler {
         List<UTXOShard> reply = new LinkedList<UTXOShard>();
         try {
             if (blockChain == null) {
-                log.warn("Received a getutxoshards message when Peer is not configured with a chain.");
+                log.warn("{}: Received a {} message when Peer is not configured with a chain.", getAddress(), name);
                 return;
             }
             LevelDBShardedBlockStore store = (LevelDBShardedBlockStore) blockChain.getBlockStore();
 
-            for (UTXOShard query: m.getShards()) {
+            // If only received a block hash, reconstruct all the individual shard queries
+            List<UTXOShard> shardQueries = null;
+            if (m instanceof GetUTXOShardsMessage) {
+                GetUTXOShardsMessage mCast = (GetUTXOShardsMessage) m;
+                shardQueries = mCast.getShards();
+            } else {
+                GetUTXOShardsForBlockMessage mCast = (GetUTXOShardsForBlockMessage) m;
+
+                try {
+                    // Received a query about an unknown block
+                    StoredBlock sBlock = store.get(mCast.getBlockHash());
+                    if (sBlock == null) {
+                        return;
+                    }
+                    Sha256Hash prevBlockHash = sBlock.getHeader().getPrevBlockHash();
+
+                    // Reconstruct the queries
+                    shardQueries = new LinkedList<UTXOShard>();
+                    for (ByteBuffer key : PrefixShardingPolicy.getAllKeysFor(mCast.getBlockHash(), store)) {
+                        shardQueries.add(new UTXOShard(key, prevBlockHash));
+                    }
+                } catch (BlockStoreException e) {
+                    log.warn("{}: Failed to access the store for {} query: {}", getAddress(), mCast, name);
+                    log.warn(e.getMessage());
+                }
+            }
+
+            // Build a reply to the queries
+            for (UTXOShard query : shardQueries) {
                 try {
                     UTXOShard shard = store.getMostFittingShard(query.getKey(), query.getCreationBlockHash());
                     if (shard != null && !reply.contains(shard)) {
                         reply.add(shard);
                     }
                 } catch (UTXOProviderException e) {
-                    log.warn("{}: Failing to process part of the getutxoshards query received: {}", getAddress(), m);
+                    log.warn("{}: Failing to process part of the {} query received: {}", getAddress(), name, m);
                     log.warn(e.getMessage());
                 } catch (BlockStoreException e) {
-                    log.warn("{}: Failing to process part of the getutxoshards query received: {}", getAddress(), m);
+                    log.warn("{}: Failing to process part of the {} query received: {}", getAddress(), name, m);
                     log.warn(e.getMessage());
                 }
             }
@@ -2201,7 +2257,7 @@ public class Peer extends PeerSocketHandler {
      */
     protected void processUTXOShardsMessage(UTXOShardsMessage m) {
         if (!getVersionMessage().isDietcoinSupported()) {
-            log.warn("{}: Received a utxoshards message while not being initialized as a dietcoin node.", this);
+            log.warn("{}: Received a utxoshards message while not being initialized as a dietcoin node.", getAddress());
             return;
         }
 
@@ -2217,7 +2273,5 @@ public class Peer extends PeerSocketHandler {
         if (future != null) {
             future.set(m.getShards());
         }
-
     }
-
 }
