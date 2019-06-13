@@ -71,7 +71,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     // Versioning for shards, keep shards deleted in the last few blocks for cache and to send to diet nodes
     private int shardMaxAge;
     // Ordered queue of versionedShards(dbey, deletion height)
-    private List<VersionedUTXOShard> versionedShards;
+    private List<VersionedUTXOShardIndex> versionedShards;
 
 
     public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, int shardMaxAge) {
@@ -102,7 +102,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     @Override
     protected void createNewStore(NetworkParameters params) throws BlockStoreException {
         super.createNewStore(params);
-        versionedShards = new ArrayList<VersionedUTXOShard>();
+        versionedShards = new ArrayList<VersionedUTXOShardIndex>();
     }
 
     @Override
@@ -247,9 +247,9 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                 throw new EOFException();
             int arraySize = (int) Utils.readUint32(arraySizeBytes, 0);
 
-            this.versionedShards = new ArrayList<VersionedUTXOShard>();
+            this.versionedShards = new ArrayList<VersionedUTXOShardIndex>();
             for (int i = 0; i < arraySize; i++) {
-                versionedShards.add(new VersionedUTXOShard(bis));
+                versionedShards.add(new VersionedUTXOShardIndex(bis));
             }
         } catch (IOException e) {
             throw new BlockStoreException("Error loading shards history from database: " + e);
@@ -264,7 +264,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
 
             Utils.uint32ToByteStreamLE(versionedShards.size(), bos);
-            for (VersionedUTXOShard shard : versionedShards) {
+            for (VersionedUTXOShardIndex shard : versionedShards) {
                 shard.serializeToStream(bos);
             }
 
@@ -419,7 +419,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             DatabaseKey dbKey = getVersionedUTXOShardDbKey(shard.getKey(), getVerifiedChainHead().getHeight() + 1);
             batchPut(dbKey.getBytes(), bos.toByteArray());
             // Make it easily findable when cleaning up old shards
-            versionedShards.add(new VersionedUTXOShard(getVerifiedChainHead().getHeight(), dbKey));
+            versionedShards.add(new VersionedUTXOShardIndex(getVerifiedChainHead().getHeight(), dbKey));
         } finally {
             endMethod("addVersionedUTXOShard");
         }
@@ -635,9 +635,9 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         // Remove shards that passed the age limit and update the stored list of versioned shards
         beginMethod("setVerifiedChainHead");
         try {
-            List<VersionedUTXOShard> shardsToRemove = new LinkedList<VersionedUTXOShard>();
+            List<VersionedUTXOShardIndex> shardsToRemove = new LinkedList<VersionedUTXOShardIndex>();
             int shardAgeLimit = getVerifiedChainHead().getHeight() - shardMaxAge;
-            for (VersionedUTXOShard shard : versionedShards) {
+            for (VersionedUTXOShardIndex shard : versionedShards) {
                 if (shard.getDeletionHeight() > shardAgeLimit) {
                     break;
                 }
@@ -758,7 +758,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     public void dumpVersionedUTXOShardsStats() {
         try {
             int i = -1;
-            for (VersionedUTXOShard versionedShard : versionedShards) {
+            for (VersionedUTXOShardIndex versionedShard : versionedShards) {
                 i++;
                 System.out.println(i + "\t" + getVersionedUTXOShard(versionedShard.getDbKey())
                 + "\tdeletion height: " + versionedShard.getDeletionHeight());

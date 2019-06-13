@@ -12,25 +12,25 @@ import org.slf4j.LoggerFactory;
 /**
  * This class contains the metadata needed to store and cleanup older versions of UTXO shards
  */
-public class VersionedUTXOShard implements Comparable<VersionedUTXOShard> {
-    private static final Logger log = LoggerFactory.getLogger(VersionedUTXOShard.class);
+public class VersionedUTXOShardIndex {
+    private static final Logger log = LoggerFactory.getLogger(VersionedUTXOShardIndex.class);
 
     private int deletionHeight;
     private DatabaseKey dbKey;
 
-    public VersionedUTXOShard(int deletionHeight, DatabaseKey levelDBKey) {
+    public VersionedUTXOShardIndex(int deletionHeight, DatabaseKey levelDBKey) {
         this.deletionHeight = deletionHeight;
         this.dbKey = levelDBKey;
     }
 
-    public VersionedUTXOShard(InputStream in) throws IOException {
+    public VersionedUTXOShardIndex(InputStream in) throws IOException {
         byte[] deletionHeightBytes = new byte[4];
         if (in.read(deletionHeightBytes) != 4)
             throw new EOFException();
         this.deletionHeight = (int) Utils.readUint32(deletionHeightBytes, 0);
 
-        byte[] dbKeyBytes = new byte[LevelDBShardedBlockStore.DB_KEY_LENGTH_VERSIONED_UTXO_SHARD];
-        if (in.read(dbKeyBytes) != LevelDBShardedBlockStore.DB_KEY_LENGTH_VERSIONED_UTXO_SHARD)
+        byte[] dbKeyBytes = new byte[LevelDBShardedBlockStore.DB_KEY_LENGTH_UTXO_SHARD_VERSIONED];
+        if (in.read(dbKeyBytes) != LevelDBShardedBlockStore.DB_KEY_LENGTH_UTXO_SHARD_VERSIONED)
             throw new EOFException();
         this.dbKey = DatabaseKey.wrap(dbKeyBytes);
     }
@@ -38,13 +38,6 @@ public class VersionedUTXOShard implements Comparable<VersionedUTXOShard> {
     public void serializeToStream(OutputStream out) throws IOException {
         Utils.uint32ToByteStreamLE(deletionHeight, out);
         out.write(getDbKey().getBytes());
-    }
-
-    @Override
-    public int compareTo(VersionedUTXOShard o) {
-        int result = Integer.compare(deletionHeight, o.deletionHeight);
-        if (result != 0) return result;
-        return new ByteArrayComparator().compare(dbKey.array(), o.dbKey.array());
     }
 
     public int getDeletionHeight() {
