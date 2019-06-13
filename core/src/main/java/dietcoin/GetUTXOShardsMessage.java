@@ -2,7 +2,6 @@ package dietcoin;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.LinkedList;
 import java.util.List;
@@ -30,7 +29,7 @@ public class GetUTXOShardsMessage extends Message {
     protected void bitcoinSerializeToStream(OutputStream stream) throws IOException {
         Utils.uint32ToByteStreamLE(shards.size(), stream);
         for (UTXOShard shard : shards) {
-            stream.write(Utils.reverseBytes(shard.getKey().array()));
+            stream.write(Utils.reverseBytes(shard.getKey().getBytes()));
             stream.write(shard.getCreationBlockHash().getReversedBytes());
         }
     }
@@ -50,7 +49,7 @@ public class GetUTXOShardsMessage extends Message {
         shards = new LinkedList<UTXOShard>();
         long nbShards = readUint32();
         for (int i = 0; i < nbShards; i++) {
-            ByteBuffer key = ByteBuffer.wrap(Utils.reverseBytes(readBytes(Sha256Hash.LENGTH)));
+            UTXOShardKey key = UTXOShardKey.wrap(Utils.reverseBytes(readBytes(Sha256Hash.LENGTH)));
             Sha256Hash creationDate = readHash();
             shards.add(new UTXOShard(key, creationDate));
         }

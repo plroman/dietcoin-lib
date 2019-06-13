@@ -5,7 +5,6 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.Locale;
 import java.util.Map;
@@ -28,7 +27,7 @@ public class UTXOShard extends Message {
 
     private static final Logger log = LoggerFactory.getLogger(UTXOShard.class);
 
-    private ByteBuffer key;
+    private UTXOShardKey key;
     private Sha256Hash creationBlockHash;
     private int creationBlockHeight;
     // TODO DTC: could maybe replace TreeMap with HashMap and sort only when serializing
@@ -40,13 +39,13 @@ public class UTXOShard extends Message {
 
 
     /** Used to create a shard query when sending/receiving it. */
-    public UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash) {
+    public UTXOShard(UTXOShardKey key, Sha256Hash creationBlockHash) {
         this(key, creationBlockHash, -1, new TreeMap<TransactionOutPoint, UTXO>());
     }
 
     @Override
     protected void bitcoinSerializeToStream(OutputStream stream) throws IOException {
-        stream.write(Utils.reverseBytes(getKey().array()));
+        stream.write(Utils.reverseBytes(getKey().getBytes()));
         stream.write(getCreationBlockHash().getReversedBytes());
         Utils.uint32ToByteStreamLE(getCreationBlockHeight(), stream);
         Utils.uint32ToByteStreamLE(utxos.size(), stream);
@@ -82,7 +81,7 @@ public class UTXOShard extends Message {
         //     ...
         int initialCursor = cursor;
         try {
-            key = ByteBuffer.wrap(Utils.reverseBytes(readBytes(Sha256Hash.LENGTH)));
+            key = UTXOShardKey.wrap(Utils.reverseBytes(readBytes(Sha256Hash.LENGTH)));
             creationBlockHash = readHash();
             creationBlockHeight = (int) readUint32();
             long nbUtxos = readUint32();
@@ -111,11 +110,11 @@ public class UTXOShard extends Message {
     }
 
     /** Used to create an empty shard to fill later. */
-    public UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash, int creationBlockHeight) {
+    public UTXOShard(UTXOShardKey key, Sha256Hash creationBlockHash, int creationBlockHeight) {
         this(key, creationBlockHash, creationBlockHeight, new TreeMap<TransactionOutPoint, UTXO>());
     }
 
-    private UTXOShard(ByteBuffer key, Sha256Hash creationBlockHash, int creationBlockHeight, Map<TransactionOutPoint, UTXO> utxos) {
+    private UTXOShard(UTXOShardKey key, Sha256Hash creationBlockHash, int creationBlockHeight, Map<TransactionOutPoint, UTXO> utxos) {
         this.key = key;
         this.creationBlockHash = creationBlockHash;
         this.creationBlockHeight = creationBlockHeight;
@@ -124,7 +123,7 @@ public class UTXOShard extends Message {
         try {
             updateHash();
         } catch (IOException e) {
-            log.error("Error computing shard hash of key " + key.array() + ": ", e);
+            log.error("Error computing shard hash of key " + getKey().getBytes() + ": ", e);
         }
     }
 
@@ -138,7 +137,7 @@ public class UTXOShard extends Message {
         byte[] keyBytes = new byte[Sha256Hash.LENGTH];
         if (in.read(keyBytes) != Sha256Hash.LENGTH)
             throw new EOFException();
-        this.key = ByteBuffer.wrap(keyBytes);
+        this.key = UTXOShardKey.wrap(keyBytes);
 
         byte[] creationBlockHashBytes = new byte[Sha256Hash.LENGTH];
         if (in.read(creationBlockHashBytes) != Sha256Hash.LENGTH)
@@ -176,7 +175,7 @@ public class UTXOShard extends Message {
     }
 
     private void serializeToStreamWithoutHash(OutputStream out) throws IOException {
-        out.write(key.array());
+        out.write(getKey().getBytes());
         out.write(creationBlockHash.getBytes());
         Utils.uint32ToByteStreamLE(creationBlockHeight, out);
         Utils.uint32ToByteStreamLE(utxos.size(), out);
@@ -213,14 +212,14 @@ public class UTXOShard extends Message {
         if (this == obj) return true;
         if (obj == null || getClass() != obj.getClass()) return false;
         UTXOShard cast = (UTXOShard) obj;
-        return key.equals(cast.key) && creationBlockHash.equals(cast.creationBlockHash);
+        return creationBlockHash.equals(cast.creationBlockHash) && getKey().equals(cast.getKey());
     }
 
     @Override
     public String toString() {
         StringBuilder sb = new StringBuilder();
         sb.append("UTXO shard");
-        Long keyHumanReadable = Utils.readUint32(getKey().array(), 0);
+        Long keyHumanReadable = Utils.readUint32(getKey().getBytes(), 0);
         sb.append("\tkey: ").append(keyHumanReadable);
         sb.append("\thash: ").append(getHash());
         sb.append("\tutxos: ").append(getUtxosCount());
@@ -233,13 +232,13 @@ public class UTXOShard extends Message {
             double size = bos.toByteArray().length / 1024.0;
             sb.append("\tsize: ").append(String.format(Locale.US, "%.3f", size)).append(" KiB");
         } catch (IOException e) {
-            log.error("Error serializing a UTXO shard, key: " + key.array(), e);
+            log.error("Error serializing a UTXO shard, key: " + getKey().getBytes(), e);
         }
         sb.append("\tcreation height: ").append(getCreationBlockHeight());
         return sb.toString();
     }
 
-    public ByteBuffer getKey() {
+    public UTXOShardKey getKey() {
         return key;
     }
 

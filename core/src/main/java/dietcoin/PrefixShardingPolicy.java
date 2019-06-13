@@ -4,7 +4,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -38,7 +38,7 @@ public class PrefixShardingPolicy {
      * Apply the sharding policy to the transaction input to get its shard key
      * Helper for getKeyFor(Sha256Hash).
      */
-    public static ByteBuffer getKeyFor(TransactionOutPoint outpoint) {
+    public static UTXOShardKey getKeyFor(TransactionOutPoint outpoint) {
         return getKeyFor(outpoint.getHash());
     }
 
@@ -46,7 +46,7 @@ public class PrefixShardingPolicy {
      * Apply the sharding policy to the transaction to get its shard key.
      * Helper for getKeyFor(Sha256Hash).
      */
-    public static ByteBuffer getKeyFor(Transaction tx) {
+    public static UTXOShardKey getKeyFor(Transaction tx) {
         return getKeyFor(tx.getHash());
     }
 
@@ -55,14 +55,14 @@ public class PrefixShardingPolicy {
      * @param hash A transaction hash
      * @return The shard key this transaction hash belongs to
      */
-    public static ByteBuffer getKeyFor(Sha256Hash hash) {
+    public static UTXOShardKey getKeyFor(Sha256Hash hash) {
         byte[] hashBytes = hash.getBytes();
         byte[] result = new byte[Sha256Hash.LENGTH];
 
         for (int i = 0; i < result.length && i < keyMask.length; i++) {
             result[i] = (byte) (hashBytes[i] & keyMask[i]);
         }
-        return ByteBuffer.wrap(result);
+        return UTXOShardKey.wrap(result);
     }
 
     /**
@@ -70,7 +70,7 @@ public class PrefixShardingPolicy {
      * @param block A block containing transactions.
      * @return Set of shard keys needed to verify a block, null if given a header.
      */
-    public static Set<ByteBuffer> getAllKeysFor(Block block) {
+    public static Set<UTXOShardKey> getAllKeysFor(Block block) {
         if (block == null) {
             return null;
         }
@@ -85,7 +85,7 @@ public class PrefixShardingPolicy {
      * @throws BlockStoreException
      */
     @SuppressWarnings("deprecation")
-    public static Set<ByteBuffer> getAllKeysFor(Sha256Hash blockHash, FullPrunedBlockStore store) throws BlockStoreException {
+    public static Set<UTXOShardKey> getAllKeysFor(Sha256Hash blockHash, FullPrunedBlockStore store) throws BlockStoreException {
         if (store == null) {
             return null;
         }
@@ -100,7 +100,7 @@ public class PrefixShardingPolicy {
         } else {
             // Old way of storing txs in database, could it even happen?
             log.warn("Using the old transaction storage format when computing UTXO shard keys.");
-            Set<ByteBuffer> keys = new HashSet<ByteBuffer>();
+            Set<UTXOShardKey> keys = new HashSet<UTXOShardKey>();
             for (UTXO utxo : undoBlock.getTxOutChanges().txOutsSpent) {
                 keys.add(PrefixShardingPolicy.getKeyFor(utxo.getHash()));
             }
@@ -111,11 +111,11 @@ public class PrefixShardingPolicy {
         }
     }
 
-    private static Set<ByteBuffer> getAllKeysFor(List<Transaction> transactions) {
+    private static Set<UTXOShardKey> getAllKeysFor(List<Transaction> transactions) {
         if (transactions == null) {
             return null;
         }
-        Set<ByteBuffer> keys = new HashSet<ByteBuffer>();
+        Set<UTXOShardKey> keys = new HashSet<UTXOShardKey>();
         for (Transaction tx : transactions) {
             for (TransactionInput input : tx.getInputs()) {
                 keys.add(PrefixShardingPolicy.getKeyFor(input.getOutpoint()));
@@ -130,8 +130,8 @@ public class PrefixShardingPolicy {
      * Generate all the possible keys for the set key length.
      * @return List of all shard keys.
      */
-    public static List<ByteBuffer> generateAllKeys() {
-        List<ByteBuffer> allKeys = new LinkedList<ByteBuffer>();
+    public static List<UTXOShardKey> generateAllKeys() {
+        List<UTXOShardKey> allKeys = new LinkedList<UTXOShardKey>();
         BitSet set = new BitSet(Sha256Hash.LENGTH * 8);
         int pos = 0;
         while (pos < keyLength) {
@@ -140,10 +140,7 @@ public class PrefixShardingPolicy {
             //     System.out.print((set.get(j)) ? "1" : "0");
             // System.out.println();
 
-            byte[] key = new byte[Sha256Hash.LENGTH];
-            byte[] setBytes = set.toByteArray();
-            System.arraycopy(setBytes, 0, key, 0, setBytes.length);
-            allKeys.add(ByteBuffer.wrap(key));
+            allKeys.add(UTXOShardKey.wrap(Arrays.copyOf(set.toByteArray(), Sha256Hash.LENGTH)));
 
             // Little endian bit adder on a bit set
             pos = 0;
@@ -168,6 +165,10 @@ public class PrefixShardingPolicy {
         keyMask = new byte[Sha256Hash.LENGTH];
         byte[] setBytes = set.toByteArray();
         System.arraycopy(setBytes, 0, keyMask, 0, setBytes.length);
+    }
+
+    public static int getKeyLengthInBit() {
+        return keyLength;
     }
 
     public static void serializeToStream(OutputStream out) throws IOException {

@@ -39,6 +39,7 @@ import dietcoin.GetUTXOShardsMessage;
 import dietcoin.LevelDBShardedBlockStore;
 import dietcoin.PrefixShardingPolicy;
 import dietcoin.UTXOShard;
+import dietcoin.UTXOShardKey;
 import dietcoin.UTXOShardsMessage;
 import net.jcip.annotations.GuardedBy;
 import org.slf4j.Logger;
@@ -2222,7 +2223,7 @@ public class Peer extends PeerSocketHandler {
 
                     // Reconstruct the queries
                     shardQueries = new LinkedList<UTXOShard>();
-                    for (ByteBuffer key : PrefixShardingPolicy.getAllKeysFor(mCast.getBlockHash(), store)) {
+                    for (UTXOShardKey key : PrefixShardingPolicy.getAllKeysFor(mCast.getBlockHash(), store)) {
                         shardQueries.add(new UTXOShard(key, prevBlockHash));
                     }
                 } catch (BlockStoreException e) {

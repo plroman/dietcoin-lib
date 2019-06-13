@@ -4,7 +4,6 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
 
 import org.bitcoinj.core.Utils;
 import org.slf4j.Logger;
@@ -17,9 +16,9 @@ public class VersionedUTXOShard implements Comparable<VersionedUTXOShard> {
     private static final Logger log = LoggerFactory.getLogger(VersionedUTXOShard.class);
 
     private int deletionHeight;
-    private ByteBuffer dbKey;
+    private DatabaseKey dbKey;
 
-    public VersionedUTXOShard(int deletionHeight, ByteBuffer levelDBKey) {
+    public VersionedUTXOShard(int deletionHeight, DatabaseKey levelDBKey) {
         this.deletionHeight = deletionHeight;
         this.dbKey = levelDBKey;
     }
@@ -33,12 +32,12 @@ public class VersionedUTXOShard implements Comparable<VersionedUTXOShard> {
         byte[] dbKeyBytes = new byte[LevelDBShardedBlockStore.DB_KEY_LENGTH_VERSIONED_UTXO_SHARD];
         if (in.read(dbKeyBytes) != LevelDBShardedBlockStore.DB_KEY_LENGTH_VERSIONED_UTXO_SHARD)
             throw new EOFException();
-        this.dbKey = ByteBuffer.wrap(dbKeyBytes);
+        this.dbKey = DatabaseKey.wrap(dbKeyBytes);
     }
 
     public void serializeToStream(OutputStream out) throws IOException {
         Utils.uint32ToByteStreamLE(deletionHeight, out);
-        out.write(dbKey.array());
+        out.write(getDbKey().getBytes());
     }
 
     @Override
@@ -52,7 +51,7 @@ public class VersionedUTXOShard implements Comparable<VersionedUTXOShard> {
         return deletionHeight;
     }
 
-    public ByteBuffer getDbKey() {
+    public DatabaseKey getDbKey() {
         return dbKey;
     }
 }
