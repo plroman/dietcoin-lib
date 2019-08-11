@@ -429,19 +429,48 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     }
 
     /**
+     * Return all the shards needed to verify and affected by the asked block hash, wrapper for getMostFittingShard().
+     * @param blockHash hash of the block to get verified
+     * @return a set containing all the shards affected by block blockHash
+     * @throws BlockStoreException
+     */
+    public Set<UTXOShard> getAllShardsModifiedByBlock(Sha256Hash blockHash) throws BlockStoreException {
+        beginMethod("getAllShardsModifiedByBlock");
+        try {
+            StoredBlock sBlock = get(blockHash);
+            if (sBlock == null) {
+                // Unknown block
+                return null;
+            }
+            // Need to use the previous block hash to verify this block
+            Sha256Hash prevBlockHash = sBlock.getHeader().getPrevBlockHash();
+
+            Set<UTXOShard> shards = new HashSet<UTXOShard>();
+            for (UTXOShardKey key : PrefixShardingPolicy.getAllKeysFor(blockHash, this)) {
+                UTXOShard shard = getMostFittingShard(key, prevBlockHash);
+                if (shard != null) {
+                    shards.add(shard);
+                }
+            }
+            return shards;
+        } finally {
+            endMethod("getAllShardsModifiedByBlock");
+        }
+    }
+
+    /**
      * Find the shard with the given shard (hash, creationDate) such that creationDate < queryDate and no other shard has a higher creationDate.
      * @param hash identifier of the shard
      * @param queryDate most recent possible creationDate for the shard
      * @return desired shard or null if not found
      * @throws BlockStoreException
-     * @throws UTXOProviderException
      */
-    public UTXOShard getMostFittingShard(UTXOShardKey shardKey, Sha256Hash queryDate) throws BlockStoreException, UTXOProviderException {
+    public UTXOShard getMostFittingShard(UTXOShardKey shardKey, Sha256Hash queryDate) throws BlockStoreException {
         beginMethod("getMostFittingShard");
         try {
-            // Asking for shards from blocks we haven't received yet
             StoredBlock b = get(queryDate);
             if (b == null) {
+                // Asking for shards from blocks we haven't received yet
                 return null;
             }
             int queryHeight = get(queryDate).getHeight();
@@ -463,6 +492,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
 
             // Not in store, must be too old shard
             return null;
+        } catch (UTXOProviderException e) {
+            throw new BlockStoreException(e);
         } finally {
             endMethod("getMostFittingShard");
         }

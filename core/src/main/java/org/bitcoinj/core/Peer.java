@@ -39,7 +39,6 @@ import dietcoin.GetUTXOShardsMessage;
 import dietcoin.LevelDBShardedBlockStore;
 import dietcoin.PrefixShardingPolicy;
 import dietcoin.UTXOShard;
-import dietcoin.UTXOShardKey;
 import dietcoin.UTXOShardsMessage;
 import net.jcip.annotations.GuardedBy;
 import org.slf4j.Logger;
@@ -47,7 +46,6 @@ import org.slf4j.LoggerFactory;
 
 import javax.annotation.Nullable;
 
-import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -2205,45 +2203,29 @@ public class Peer extends PeerSocketHandler {
             }
             LevelDBShardedBlockStore store = (LevelDBShardedBlockStore) blockChain.getBlockStore();
 
-            // If only received a block hash, reconstruct all the individual shard queries
-            List<UTXOShard> shardQueries = null;
             if (m instanceof GetUTXOShardsMessage) {
+                // Query the database individually for each queried shard
                 GetUTXOShardsMessage mCast = (GetUTXOShardsMessage) m;
-                shardQueries = mCast.getShards();
+
+                for (UTXOShard query : mCast.getShards()) {
+                    try {
+                        UTXOShard shard = store.getMostFittingShard(query.getKey(), query.getCreationBlockHash());
+                        if (shard != null && !reply.contains(shard)) {
+                            reply.add(shard);
+                        }
+                    } catch (BlockStoreException e) {
+                        log.warn("{}: Failed to access the store for {} query: {}", getAddress(), mCast, name);
+                        log.warn(e.getMessage());
+                    }
+                }
             } else {
+                // Query the database once only with the block hash
                 GetUTXOShardsForBlockMessage mCast = (GetUTXOShardsForBlockMessage) m;
 
                 try {
-                    // Received a query about an unknown block
-                    StoredBlock sBlock = store.get(mCast.getBlockHash());
-                    if (sBlock == null) {
-                        return;
-                    }
-                    Sha256Hash prevBlockHash = sBlock.getHeader().getPrevBlockHash();
-
-                    // Reconstruct the queries
-                    shardQueries = new LinkedList<UTXOShard>();
-                    for (UTXOShardKey key : PrefixShardingPolicy.getAllKeysFor(mCast.getBlockHash(), store)) {
-                        shardQueries.add(new UTXOShard(key, prevBlockHash));
-                    }
+                    reply.addAll(store.getAllShardsModifiedByBlock(mCast.getBlockHash()));
                 } catch (BlockStoreException e) {
                     log.warn("{}: Failed to access the store for {} query: {}", getAddress(), mCast, name);
-                    log.warn(e.getMessage());
-                }
-            }
-
-            // Build a reply to the queries
-            for (UTXOShard query : shardQueries) {
-                try {
-                    UTXOShard shard = store.getMostFittingShard(query.getKey(), query.getCreationBlockHash());
-                    if (shard != null && !reply.contains(shard)) {
-                        reply.add(shard);
-                    }
-                } catch (UTXOProviderException e) {
-                    log.warn("{}: Failing to process part of the {} query received: {}", getAddress(), name, m);
-                    log.warn(e.getMessage());
-                } catch (BlockStoreException e) {
-                    log.warn("{}: Failing to process part of the {} query received: {}", getAddress(), name, m);
                     log.warn(e.getMessage());
                 }
             }
