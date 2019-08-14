@@ -79,14 +79,14 @@ public interface FullPrunedBlockStore extends BlockStore, UTXOProvider {
     /**
      * Adds a {@link org.bitcoinj.core.UTXO} to the list of unspent TransactionOutputs
      */
-    void addUnspentTransactionOutput(UTXO out) throws BlockStoreException;
+    void addUnspentTransactionOutput(UTXO out, int blockHeight, Sha256Hash blockHash) throws BlockStoreException;
     
     /**
      * Removes a {@link org.bitcoinj.core.UTXO} from the list of unspent TransactionOutputs
      * Note that the coinbase of the genesis block should NEVER be spendable and thus never in the list.
      * @throws BlockStoreException if there is an underlying storage issue, or out was not in the list.
      */
-    void removeUnspentTransactionOutput(UTXO out) throws BlockStoreException;
+    void removeUnspentTransactionOutput(UTXO out, int blockHeight) throws BlockStoreException;
     
     /**
      * True if this store has any unspent outputs from a transaction with a hash equal to the first parameter

@@ -17,6 +17,7 @@ public class GetUTXOShardsForBlockMessage extends Message {
 
     /** Used when sending a message, works in pair with bitcoinSerializeToStream(). */
     public GetUTXOShardsForBlockMessage(NetworkParameters params, Sha256Hash blockHash) {
+        super(params);
         this.blockHash = blockHash;
     }
 

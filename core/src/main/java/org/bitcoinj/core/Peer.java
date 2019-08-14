@@ -558,9 +558,9 @@ public class Peer extends PeerSocketHandler {
 
         /** Dietcoin specific */
         } else if (m instanceof GetUTXOShardsMessage) {
-            processGetUTXOShardsMessages(m);
+            processGetUTXOShardsMessage(m);
         } else if (m instanceof GetUTXOShardsForBlockMessage) {
-            processGetUTXOShardsMessages(m);
+            processGetUTXOShardsMessage(m);
         } else if (m instanceof UTXOShardsMessage) {
             processUTXOShardsMessage((UTXOShardsMessage) m);
 
@@ -2154,7 +2154,13 @@ public class Peer extends PeerSocketHandler {
         return getUTXOShards(blockHash, null);
     }
 
-    private ListenableFuture<List<UTXOShard>> getUTXOShards(Sha256Hash blockHash, Collection<UTXOShard> shards) {
+    /**
+     * Query and return in a future the list of requested shards.
+     * @param blockHash Hash of the block of interest
+     * @param shards A collection of shards where each shard contains at least its key. If set to null, query for all shards for block blockHash
+     * @return A future containing the requested shards
+     */
+    protected ListenableFuture<List<UTXOShard>> getUTXOShards(Sha256Hash blockHash, Collection<UTXOShard> shards) {
         lock.lock();
         SettableFuture<List<UTXOShard>> future = SettableFuture.create();
         try {
@@ -2183,7 +2189,7 @@ public class Peer extends PeerSocketHandler {
     /**
      * Process a query for specific UTXO shards or all the UTXO shards modified by a block.
      */
-    private void processGetUTXOShardsMessages(Message m) {
+    protected void processGetUTXOShardsMessage(Message m) {
         if (!(m instanceof GetUTXOShardsMessage || m instanceof GetUTXOShardsForBlockMessage)) {
             log.warn("{}: Wrong method call, can only work with GetUTXOShardsMessage or GetUTXOShardsForBlockMessage", getAddress());
         }

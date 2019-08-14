@@ -833,7 +833,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
     }
 
     @Override
-    public void addUnspentTransactionOutput(UTXO out) throws BlockStoreException {
+    public void addUnspentTransactionOutput(UTXO out, int blockHeight, Sha256Hash blockHash) throws BlockStoreException {
 
         if (instrument)
             beginMethod("addUnspentTransactionOutput");
@@ -935,7 +935,7 @@ public class LevelDBFullPrunedBlockStore implements FullPrunedBlockStore {
     }
 
     @Override
-    public void removeUnspentTransactionOutput(UTXO out) throws BlockStoreException {
+    public void removeUnspentTransactionOutput(UTXO out, int blockHeight) throws BlockStoreException {
         if (instrument)
             beginMethod("removeUnspentTransactionOutput");
 

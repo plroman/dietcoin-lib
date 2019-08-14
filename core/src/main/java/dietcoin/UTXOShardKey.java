@@ -5,6 +5,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import java.util.Arrays;
 
 import org.bitcoinj.core.Sha256Hash;
+import org.bitcoinj.core.Utils;
 
 /** Container for a byte array. It's clearer than having byte[] everywhere. **/
 public class UTXOShardKey {
@@ -36,6 +37,11 @@ public class UTXOShardKey {
     @Override
     public int hashCode() {
         return Arrays.hashCode(getBytes());
+    }
+
+    @Override
+    public String toString() {
+        return "UTXO shard key " + Utils.readUint32(getBytes(), 0);
     }
 
     public byte[] getBytes() {

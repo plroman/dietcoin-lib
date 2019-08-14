@@ -294,7 +294,7 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
                         }
 
                         prevOutScripts.add(prevOut.getScript());
-                        blockStore.removeUnspentTransactionOutput(prevOut);
+                        blockStore.removeUnspentTransactionOutput(prevOut, height);
                         txOutsSpent.add(prevOut);
                     }
                 }
@@ -309,7 +309,7 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
                             height, isCoinBase,
                             script,
                             getScriptAddress(script));
-                    blockStore.addUnspentTransactionOutput(newOut);
+                    blockStore.addUnspentTransactionOutput(newOut, height, block.getHash());
                     txOutsCreated.add(newOut);
                 }
                 // All values were already checked for being non-negative (as it is verified in Transaction.verify())
@@ -425,7 +425,7 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
 
                             prevOutScripts.add(prevOut.getScript());
 
-                            blockStore.removeUnspentTransactionOutput(prevOut);
+                            blockStore.removeUnspentTransactionOutput(prevOut, newBlock.getHeight());
                             txOutsSpent.add(prevOut);
                         }
                     }
@@ -440,7 +440,7 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
                                 isCoinBase,
                                 script,
                                 getScriptAddress(script));
-                        blockStore.addUnspentTransactionOutput(newOut);
+                        blockStore.addUnspentTransactionOutput(newOut, newBlock.getHeight(), newBlock.getHeader().getHash());
                         txOutsCreated.add(newOut);
                     }
                     // All values were already checked for being non-negative (as it is verified in Transaction.verify())
@@ -488,9 +488,9 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
                             throw new VerificationException("Block failed BIP30 test!");
                     }
                 for (UTXO out : txOutChanges.txOutsCreated)
-                    blockStore.addUnspentTransactionOutput(out);
+                    blockStore.addUnspentTransactionOutput(out, newBlock.getHeight(), newBlock.getHeader().getHash());
                 for (UTXO out : txOutChanges.txOutsSpent)
-                    blockStore.removeUnspentTransactionOutput(out);
+                    blockStore.removeUnspentTransactionOutput(out, newBlock.getHeight());
             }
         } catch (VerificationException e) {
             scriptVerificationExecutor.shutdownNow();
@@ -570,10 +570,10 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
             }
             // Add back the inputs to the store and remove the now non-existing outputs
             for (UTXO out : txOutsSpent) {
-                blockStore.addUnspentTransactionOutput(out);
+                blockStore.addUnspentTransactionOutput(out, oldBlock.getHeight(), oldBlock.getHeader().getHash());
             }
             for (UTXO out : txOutsCreated) {
-                blockStore.removeUnspentTransactionOutput(out);
+                blockStore.removeUnspentTransactionOutput(out, oldBlock.getHeight());
             }
         } catch (PrunedException e) {
             blockStore.abortDatabaseBatchWrite();

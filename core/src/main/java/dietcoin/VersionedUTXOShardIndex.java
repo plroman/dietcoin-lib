@@ -4,6 +4,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Objects;
 
 import org.bitcoinj.core.Utils;
 import org.slf4j.Logger;
@@ -38,6 +39,19 @@ public class VersionedUTXOShardIndex {
     public void serializeToStream(OutputStream out) throws IOException {
         Utils.uint32ToByteStreamLE(deletionHeight, out);
         out.write(getDbKey().getBytes());
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (o == null || getClass() != o.getClass()) return false;
+        VersionedUTXOShardIndex other = (VersionedUTXOShardIndex) o;
+        return deletionHeight == other.deletionHeight && dbKey.equals(other.dbKey);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(deletionHeight, dbKey);
     }
 
     public int getDeletionHeight() {

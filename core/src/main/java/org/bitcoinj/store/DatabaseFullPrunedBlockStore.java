@@ -962,7 +962,7 @@ public abstract class DatabaseFullPrunedBlockStore implements FullPrunedBlockSto
     }
 
     @Override
-    public void addUnspentTransactionOutput(UTXO out) throws BlockStoreException {
+    public void addUnspentTransactionOutput(UTXO out, int blockHeight, Sha256Hash blockHash) throws BlockStoreException {
         maybeConnect();
         PreparedStatement s = null;
         try {
@@ -993,7 +993,7 @@ public abstract class DatabaseFullPrunedBlockStore implements FullPrunedBlockSto
     }
 
     @Override
-    public void removeUnspentTransactionOutput(UTXO out) throws BlockStoreException {
+    public void removeUnspentTransactionOutput(UTXO out, int blockHeight) throws BlockStoreException {
         maybeConnect();
         // TODO: This should only need one query (maybe a stored procedure)
         if (getTransactionOutput(out.getHash(), out.getIndex()) == null)

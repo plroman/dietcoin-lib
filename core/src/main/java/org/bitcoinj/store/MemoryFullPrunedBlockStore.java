@@ -356,13 +356,13 @@ public class MemoryFullPrunedBlockStore implements FullPrunedBlockStore {
     }
 
     @Override
-    public synchronized void addUnspentTransactionOutput(UTXO out) throws BlockStoreException {
+    public synchronized void addUnspentTransactionOutput(UTXO out, int blockHeight, Sha256Hash blockHash) throws BlockStoreException {
         Preconditions.checkNotNull(transactionOutputMap, "MemoryFullPrunedBlockStore is closed");
         transactionOutputMap.put(new StoredTransactionOutPoint(out), out);
     }
 
     @Override
-    public synchronized void removeUnspentTransactionOutput(UTXO out) throws BlockStoreException {
+    public synchronized void removeUnspentTransactionOutput(UTXO out, int blockHeight) throws BlockStoreException {
         Preconditions.checkNotNull(transactionOutputMap, "MemoryFullPrunedBlockStore is closed");
         if (transactionOutputMap.remove(new StoredTransactionOutPoint(out)) == null)
             throw new BlockStoreException("Tried to remove a UTXO from MemoryFullPrunedBlockStore that it didn't have!");
