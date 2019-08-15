@@ -58,7 +58,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected enum KeyTypeExtended {
         CREATED, CHAIN_HEAD_SETTING, VERIFIED_CHAIN_HEAD_SETTING, VERSION_SETTING, HEADERS_ALL, UNDOABLEBLOCKS_ALL, HEIGHT_UNDOABLEBLOCKS, OPENOUT_ALL, ADDRESS_HASHINDEX,
         /** Dietcoin specific */
-        UTXO_SHARDING_POLICY, UTXO_SHARDS_CURRENT, UTXO_SHARDS_VERSIONED, UTXO_SHARDS_HISTORY, UTXO_MERKLE_TREE_CURRENT
+        UTXO_SHARDING_POLICY, UTXO_SHARDS_CURRENT, UTXO_SHARDS_VERSIONED, UTXO_SHARDS_HISTORY, UTXO_MERKLE_TREE_CURRENT, UTXO_MERKLE_TREE_VERSIONED
     }
 
     protected static final int DB_KEY_LENGTH_UTXO_SHARD = 1 + Sha256Hash.LENGTH; // enum ordinal + shard key
@@ -78,6 +78,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     private int shardMaxAge;
     // Ordered queue of versioned shards (dbKey, deletion height), oldest shard first
     private Deque<VersionedUTXOShardIndex> versionedShards;
+    // Ordered queue of versioned Merkle nodes with efficient get(), oldest node first
+    private LinkedHashMap<VersionedMerkleTreeNodeIndex, Sha256Hash> versionedMerkleNodes;
 
     // Cache for modified Merkle tree nodes in between two batch commits (e.g., during block verification)
     private LRUCache<Sha256Hash> merkleNodeCache;
@@ -114,6 +116,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected void createNewStore(NetworkParameters params) throws BlockStoreException {
         super.createNewStore(params);
         versionedShards = new LinkedList<VersionedUTXOShardIndex>();
+        versionedMerkleNodes = new LinkedHashMap<VersionedMerkleTreeNodeIndex, Sha256Hash>();
     }
 
     @Override
@@ -130,6 +133,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         super.initFromDb();
         readAndInitShardingPolicy();
         readAndInitShardsHistory();
+        readAndInitVersionedMerkleNodes();
     }
 
     @Override
@@ -298,6 +302,53 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             throw new BlockStoreException("Error storing UTXO shards history to database: " + e);
         } finally {
             endMethod("storeShardsHistory");
+        }
+    }
+
+    public void storeVersionedMerkleNodes() throws BlockStoreException {
+        beginMethod("storeVersionedMerkleNodes");
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            Utils.uint32ToByteStreamLE(versionedMerkleNodes.size(), bos);
+            for (VersionedMerkleTreeNodeIndex nodeIndex : versionedMerkleNodes.keySet()) {
+                nodeIndex.serializeToStream(bos);
+                Sha256Hash hash = versionedMerkleNodes.get(nodeIndex);
+                bos.write(hash.getBytes());
+            }
+            batchPut(getKey(KeyTypeExtended.UTXO_MERKLE_TREE_VERSIONED), bos.toByteArray());
+        } catch (IOException e) {
+            throw new BlockStoreException("Error storing UTXO Merkle tree nodes history to database: " + e);
+        } finally {
+            endMethod("storeVersionedMerkleNodes");
+        }
+    }
+
+    public void readAndInitVersionedMerkleNodes() throws BlockStoreException {
+        beginMethod("readAndInitVersionedMerkleNodes");
+        try {
+            byte[] dbBytes = batchGet(getKey(KeyTypeExtended.UTXO_MERKLE_TREE_VERSIONED));
+            ByteArrayInputStream bis = new ByteArrayInputStream(dbBytes);
+
+            byte[] sizeBytes = new byte[4];
+            if (bis.read(sizeBytes) != 4)
+                throw new EOFException();
+            int size = (int) Utils.readUint32(sizeBytes, 0);
+
+            this.versionedMerkleNodes = new LinkedHashMap<VersionedMerkleTreeNodeIndex, Sha256Hash>();
+            for (int i = 0; i < size; i++) {
+                VersionedMerkleTreeNodeIndex nodeIndex = new VersionedMerkleTreeNodeIndex(bis);
+
+                byte[] hashBytes = new byte[Sha256Hash.LENGTH];
+                if (bis.read(hashBytes) != Sha256Hash.LENGTH)
+                    throw new EOFException();
+                Sha256Hash hash = Sha256Hash.wrap(hashBytes);
+
+                versionedMerkleNodes.put(nodeIndex, hash);
+            }
+        } catch (IOException e) {
+            throw new BlockStoreException("Error loading UTXO Merkle tree nodes history from database: " + e);
+        } finally {
+            endMethod("readAndInitVersionedMerkleNodes");
         }
     }
 
@@ -783,6 +834,64 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
     }
 
+    /**
+     * Find the Merkle node with the given pair (index, creationDate) such that creationDate <= queryDate
+     * and no other node with this index has a higher creationDate.
+     * @param index index of the node in the tree
+     * @param queryDate most recent possible creationDate for the node
+     * @return desired node's hash or null if not found
+     * @throws BlockStoreException
+     */
+    public Sha256Hash getMostFittingMerkleNode(int index, Sha256Hash queryDate) throws BlockStoreException {
+        beginMethod("getMostFittingMerkleNode");
+        try {
+            if (shardMaxAge == 0) {
+                // We don't store versioned data and it's best to make the weakest assumption on
+                // what is stored in cache if there is no versioned data
+                return null;
+            }
+
+            // Ensure index validity
+            if (index < 0 || index >= (int) Math.pow(2, PrefixShardingPolicy.getKeyLengthInBit() + 1) - 1) {
+                log.warn("Received query for a most fitting node with an out of bound index of " + index);
+                return null;
+            }
+
+            StoredBlock b = get(queryDate);
+            if (b == null) {
+                // Asking for a node from a block we haven't received yet
+                return null;
+            }
+            int queryHeight = get(queryDate).getHeight();
+
+            if (queryHeight < getChainHeadHeight() - shardMaxAge) {
+                // Asking for a too old node, merkle node creation date are not stored
+                // so it's better to be conservative here
+                return null;
+            }
+
+            // See if there is a matching versioned node
+            for (int deletionHeight = queryHeight + 1; deletionHeight <= getVerifiedChainHead().getHeight(); deletionHeight++) {
+                Sha256Hash node = versionedMerkleNodes.get(new VersionedMerkleTreeNodeIndex(deletionHeight, index));
+                if (node != null) {
+                    return node;
+                }
+            }
+
+            // Must be the most recent node
+            return getMerkleNode(index);
+        } catch (UTXOProviderException e) {
+            throw new BlockStoreException(e);
+        } finally {
+            endMethod("getMostFittingMerkleNode");
+        }
+    }
+
+    /** Only for public access **/
+    public Sha256Hash getVersionedMerkleNode(VersionedMerkleTreeNodeIndex index) throws BlockStoreException {
+        return versionedMerkleNodes.get(index);
+    }
+
     // Helper class for the queue used when updating the merkle tree
     protected class PairNode {
         public int index;
@@ -816,7 +925,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             }
 
             // for all the modified leaves and their parents, starting from the leaves
-            // TODO - version the node
+            // - version the node
             // - update the node value based on (i) children's values, or (ii) new shard hash if the node is a leaf
             // - enqueue the node's parent
             while (!nodes.isEmpty()) {
@@ -847,7 +956,12 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                     }
                 }
 
-                // Update node's value
+                // Update node's value and version its old value if there is one
+                Sha256Hash oldValue = getMerkleNode(node.index);
+                if (oldValue != null) {
+                    versionedMerkleNodes.put(new VersionedMerkleTreeNodeIndex(chainHead.getHeight(), node.index), oldValue);
+                    removeMerkleNode(node.index);
+                }
                 putMerkleNode(newValue, getMerkleNodeDbKey(node.index));
 
                 // Reached the root of the tree
@@ -866,6 +980,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                 }
             }
 
+            /** Remove UTXO shards Merkle nodes that passed the age limit, shardMaxAge = no versioning **/
+
             int heightLimit = chainHead.getHeight() - shardMaxAge;
 
             // Remove shards that passed the age limit and update the stored list of versioned shards
@@ -879,6 +995,21 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             }
             // Update the shards store <shardKey, version>
             storeShardsHistory();
+
+            // Remove merkle nodes that passed the age limit and update the stored list of versioned Merkle nodes
+            Set<VersionedMerkleTreeNodeIndex> nodesToDelete = new HashSet<VersionedMerkleTreeNodeIndex>();
+            for (Iterator<VersionedMerkleTreeNodeIndex> it = versionedMerkleNodes.keySet().iterator(); it.hasNext();) {
+                VersionedMerkleTreeNodeIndex node = it.next();
+                if (node.getDeletionHeight() > heightLimit) {
+                    break;
+                }
+                nodesToDelete.add(node);
+            }
+            for (VersionedMerkleTreeNodeIndex node : nodesToDelete) {
+                versionedMerkleNodes.remove(node);
+            }
+            // Update the store <index, version, value>
+            storeVersionedMerkleNodes();
 
             super.setVerifiedChainHead(chainHead);
         } catch (DBException e) {
@@ -1025,5 +1156,25 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         } catch (BlockStoreException e) {
             log.error("Error getting a tree node while dumping UTXO Merkle tree stats: ", e);
         }
+    }
+
+    public void dumpVersionedMerkleTreeStats() {
+        System.out.println("WARNING: parsing the versioned UTXO Merkle tree...");
+        StringBuilder sb = new StringBuilder();
+        sb.append("Versioned UTXO Merkle nodes");
+        sb.append("\tsize: " + versionedMerkleNodes.size());
+
+        boolean firstItem = true;
+        VersionedMerkleTreeNodeIndex lastItem = null;
+        for (Iterator<VersionedMerkleTreeNodeIndex> it = versionedMerkleNodes.keySet().iterator(); it.hasNext();) {
+            VersionedMerkleTreeNodeIndex item = it.next();
+            if (firstItem) {
+                firstItem = false;
+                sb.append("\tfirst node height: " +  item.getDeletionHeight());
+            }
+            lastItem = item;
+        }
+        sb.append("\tlast node height: " + lastItem.getDeletionHeight());
+        System.out.println(sb);
     }
 }

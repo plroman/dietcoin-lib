@@ -1,4 +1,6 @@
 ### Must do
+* LevelDBShardedBlockStore: index versioned nodes in database by their deletion height
+  to avoid storing all of them every time
 * Peer: handle getdata for transactions (imply having a tx index)
 * Peer: a full node must only relay txs that match an SPV filter
 * BloomFilter: find why SPV nodes don't receive tx giving them money, look as spec
