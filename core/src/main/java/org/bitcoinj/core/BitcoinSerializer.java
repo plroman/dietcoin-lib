@@ -20,8 +20,10 @@ package org.bitcoinj.core;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import dietcoin.GetUTXOPartialMerkleTreeMessage;
 import dietcoin.GetUTXOShardsForBlockMessage;
 import dietcoin.GetUTXOShardsMessage;
+import dietcoin.UTXOPartialMerkleTreeMessage;
 import dietcoin.UTXOShardsMessage;
 
 import java.io.IOException;
@@ -80,6 +82,8 @@ public class BitcoinSerializer extends MessageSerializer {
         names.put(GetUTXOShardsMessage.class, "getshards"); // Max 12 char, "getutxoshards" is 13 long
         names.put(GetUTXOShardsForBlockMessage.class, "getshardsblk");
         names.put(UTXOShardsMessage.class, "shards");
+        names.put(GetUTXOPartialMerkleTreeMessage.class, "getutxomtree");
+        names.put(UTXOPartialMerkleTreeMessage.class, "utxomtree");
     }
 
     /**
@@ -248,6 +252,10 @@ public class BitcoinSerializer extends MessageSerializer {
             return new GetUTXOShardsForBlockMessage(params, payloadBytes);
         } else if (command.equals("shards")) {
             return new UTXOShardsMessage(params, payloadBytes);
+        } else if (command.equals("getutxomtree")) {
+            return new GetUTXOPartialMerkleTreeMessage(params, payloadBytes);
+        } else if (command.equals("utxomtree")) {
+            return new UTXOPartialMerkleTreeMessage(params, payloadBytes);
 
         } else {
             log.warn("No support for deserializing message with name {}", command);

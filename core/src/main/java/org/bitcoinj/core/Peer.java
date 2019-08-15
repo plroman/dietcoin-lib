@@ -34,10 +34,12 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 
 import dietcoin.DietBlockChain;
+import dietcoin.GetUTXOPartialMerkleTreeMessage;
 import dietcoin.GetUTXOShardsForBlockMessage;
 import dietcoin.GetUTXOShardsMessage;
 import dietcoin.LevelDBShardedBlockStore;
 import dietcoin.PrefixShardingPolicy;
+import dietcoin.UTXOPartialMerkleTreeMessage;
 import dietcoin.UTXOShard;
 import dietcoin.UTXOShardsMessage;
 import net.jcip.annotations.GuardedBy;
@@ -167,6 +169,7 @@ public class Peer extends PeerSocketHandler {
     @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<UTXOsMessage>> getutxoFutures;
     /** Dietcoin specific */
     @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<List<UTXOShard>>> getUTXOShardsFutures;
+    @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<UTXOPartialMerkleTreeMessage>> getUTXOPartialMerkleTreeFutures;
 
     // Outstanding pings against this peer and how long the last one took to complete.
     private final ReentrantLock lastPingTimesLock = new ReentrantLock();
@@ -563,6 +566,10 @@ public class Peer extends PeerSocketHandler {
             processGetUTXOShardsMessage(m);
         } else if (m instanceof UTXOShardsMessage) {
             processUTXOShardsMessage((UTXOShardsMessage) m);
+        } else if (m instanceof GetUTXOPartialMerkleTreeMessage) {
+            processGetUTXOPartialMerkleTreeMessage((GetUTXOPartialMerkleTreeMessage) m);
+        } else if (m instanceof UTXOPartialMerkleTreeMessage) {
+            processUTXOPartialMerkleTreeMessage((UTXOPartialMerkleTreeMessage) m);
 
         } else if (m instanceof RejectMessage) {
             log.error("{} {}: Received {}", this, getPeerVersionMessage().subVer, m);
