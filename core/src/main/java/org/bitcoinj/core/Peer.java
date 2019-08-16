@@ -35,11 +35,13 @@ import com.google.common.util.concurrent.SettableFuture;
 
 import dietcoin.DietBlockChain;
 import dietcoin.GetUTXOPartialMerkleTreeMessage;
+import dietcoin.GetUTXOMerkleRootMessage;
 import dietcoin.GetUTXOShardsForBlockMessage;
 import dietcoin.GetUTXOShardsMessage;
 import dietcoin.LevelDBShardedBlockStore;
 import dietcoin.PrefixShardingPolicy;
 import dietcoin.UTXOPartialMerkleTreeMessage;
+import dietcoin.UTXOMerkleRootMessage;
 import dietcoin.UTXOShard;
 import dietcoin.UTXOShardsMessage;
 import net.jcip.annotations.GuardedBy;
@@ -170,6 +172,7 @@ public class Peer extends PeerSocketHandler {
     /** Dietcoin specific */
     @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<List<UTXOShard>>> getUTXOShardsFutures;
     @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<UTXOPartialMerkleTreeMessage>> getUTXOPartialMerkleTreeFutures;
+    @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<Sha256Hash>> getUTXOMerkleRootFutures;
 
     // Outstanding pings against this peer and how long the last one took to complete.
     private final ReentrantLock lastPingTimesLock = new ReentrantLock();
@@ -570,6 +573,10 @@ public class Peer extends PeerSocketHandler {
             processGetUTXOPartialMerkleTreeMessage((GetUTXOPartialMerkleTreeMessage) m);
         } else if (m instanceof UTXOPartialMerkleTreeMessage) {
             processUTXOPartialMerkleTreeMessage((UTXOPartialMerkleTreeMessage) m);
+        } else if (m instanceof GetUTXOMerkleRootMessage) {
+            processGetUTXOMerkleRootMessage((GetUTXOMerkleRootMessage) m);
+        } else if (m instanceof UTXOMerkleRootMessage) {
+            processUTXOMerkleRootMessage((UTXOMerkleRootMessage) m);
 
         } else if (m instanceof RejectMessage) {
             log.error("{} {}: Received {}", this, getPeerVersionMessage().subVer, m);
@@ -2463,6 +2470,102 @@ public class Peer extends PeerSocketHandler {
         }
         if (future != null) {
             future.set(m);
+        }
+    }
+
+    /**
+     * Query the remote peer for the UTXO Merkle root of a block.
+     * @param shards List of shards to query
+     * @return A future containing the reply from the remote peer
+     */
+    public ListenableFuture<Sha256Hash> getUTXOMerkleRootForBlock(Sha256Hash blockHash) {
+        lock.lock();
+        SettableFuture<Sha256Hash> future = SettableFuture.create();
+        try {
+            if (!getVersionMessage().isDietcoinSupported()) {
+                throw new ProtocolException("Called a dietcoin feature while not being initialized as a dietcoin node.");
+            }
+            if (!getPeerVersionMessage().isDietcoinSupported()) {
+                log.error("{}: Remote peer does not support the dietcoin protocol.", getAddress());
+                return null;
+            }
+            if (getUTXOMerkleRootFutures == null) {
+                getUTXOMerkleRootFutures = new LinkedList<SettableFuture<Sha256Hash>>();
+            }
+            getUTXOMerkleRootFutures.add(future);
+        } finally {
+            sendMessage(new GetUTXOMerkleRootMessage(params, blockHash));
+            lock.unlock();
+        }
+        return future;
+    }
+
+    /**
+     * Process a query for a block's UTXO Merkle root.
+     */
+    protected void processGetUTXOMerkleRootMessage(GetUTXOMerkleRootMessage m) {
+        if (!(m instanceof GetUTXOMerkleRootMessage)) {
+            log.warn("{}: Wrong method call, can only work with GetUTXOMerkleRootForBlockMessage", getAddress());
+        }
+
+        if (!getVersionMessage().isDietcoinSupported()) {
+            log.warn("{}: Received a getutxomroot message while not being initialized as a dietcoin node.", getAddress());
+            return;
+        }
+
+        lock.lock();
+        Sha256Hash blockHash = m.getBlockHash();
+        Sha256Hash merkleRoot = null;
+        try {
+            if (blockChain == null) {
+                log.warn("{}: Received a getutxomroot message when Peer is not configured with a chain.", getAddress());
+                return;
+            }
+            LevelDBShardedBlockStore store = (LevelDBShardedBlockStore) blockChain.getBlockStore();
+
+            merkleRoot = store.getMostFittingMerkleNode(0, blockHash);
+            if (merkleRoot == null) {
+                // Received a query about an unknown block
+                log.warn("{}: Failing to process part of the getutxomroot query received: block {} has no stored UTXO Merkle root", getAddress(), blockHash);
+                return;
+            }
+        } catch (BlockStoreException e) {
+            log.warn("{}: Failing to process part of the getutxomroot query received: {}", getAddress(), m);
+            log.warn(e.getMessage());
+        } finally {
+            if (merkleRoot == null) {
+                // Avoid exceptions when receiving a wrong query
+                merkleRoot = Sha256Hash.ZERO_HASH;
+            }
+            sendMessage(new UTXOMerkleRootMessage(params, merkleRoot));
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Process the response from a remote node queried for a block's UTXO Merkle root.
+     */
+    protected void processUTXOMerkleRootMessage(UTXOMerkleRootMessage m) {
+        if (!(m instanceof UTXOMerkleRootMessage)) {
+            log.warn("{}: Wrong method call, can only work with UTXOMerkleRootForBlockMessage", getAddress());
+        }
+
+        if (!getVersionMessage().isDietcoinSupported()) {
+            log.warn("{}: Received a utxomroot message while not being initialized as a dietcoin node.", getAddress());
+            return;
+        }
+
+        SettableFuture<Sha256Hash> future = null;
+        lock.lock();
+        try {
+            if (getUTXOMerkleRootFutures != null) {
+                future = getUTXOMerkleRootFutures.pollFirst();
+            }
+        } finally {
+            lock.unlock();
+        }
+        if (future != null) {
+            future.set(m.getUtxoMerkleRoot());
         }
     }
 }
