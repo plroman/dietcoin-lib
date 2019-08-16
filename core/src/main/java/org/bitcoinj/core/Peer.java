@@ -2565,7 +2565,7 @@ public class Peer extends PeerSocketHandler {
             lock.unlock();
         }
         if (future != null) {
-            future.set(m.getUtxoMerkleRoot());
+            future.set(m.getContentHash());
         }
     }
 }
