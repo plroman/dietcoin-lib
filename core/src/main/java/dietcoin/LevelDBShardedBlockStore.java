@@ -4,9 +4,11 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -37,17 +39,17 @@ import org.slf4j.LoggerFactory;
 
 public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     // LRUCache
-    protected class LRUShardCache extends LinkedHashMap<DatabaseKey, UTXOShard> {
+    protected class LRUCache<E> extends LinkedHashMap<DatabaseKey, E> {
         private static final long serialVersionUID = 1L;
         private int capacity;
 
-        public LRUShardCache(int capacity, float loadFactor) {
+        public LRUCache(int capacity, float loadFactor) {
             super(capacity, loadFactor, true);
             this.capacity = capacity;
         }
 
         @Override
-        protected boolean removeEldestEntry(Map.Entry<DatabaseKey, UTXOShard> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<DatabaseKey, E> eldest) {
             return size() > this.capacity;
         }
     }
@@ -56,16 +58,17 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected enum KeyTypeExtended {
         CREATED, CHAIN_HEAD_SETTING, VERIFIED_CHAIN_HEAD_SETTING, VERSION_SETTING, HEADERS_ALL, UNDOABLEBLOCKS_ALL, HEIGHT_UNDOABLEBLOCKS, OPENOUT_ALL, ADDRESS_HASHINDEX,
         /** Dietcoin specific */
-        UTXO_SHARDING_POLICY, UTXO_SHARDS_CURRENT, UTXO_SHARDS_VERSIONED, UTXO_SHARDS_HISTORY
+        UTXO_SHARDING_POLICY, UTXO_SHARDS_CURRENT, UTXO_SHARDS_VERSIONED, UTXO_SHARDS_HISTORY, UTXO_MERKLE_TREE_CURRENT
     }
 
     protected static final int DB_KEY_LENGTH_UTXO_SHARD = 1 + Sha256Hash.LENGTH; // enum ordinal + shard key
     protected static final int DB_KEY_LENGTH_UTXO_SHARD_VERSIONED = 1 + Sha256Hash.LENGTH + 4; // enum ordinal + shard key + deletion height
+    protected static final int DB_KEY_LENGTH_UTXO_MERKLE_TREE = 1 + 4; // enum ordinal + index
 
     private static final Logger log = LoggerFactory.getLogger(LevelDBShardedBlockStore.class);
 
     // LRU Cache for getUTXOShard
-    protected Map<DatabaseKey, UTXOShard> utxoShardCache;
+    protected LRUCache<UTXOShard> utxoShardCache;
     // Additional cache to cope with case when transactions are rolled back
     // e.g. when block fails to verify.
     protected Map<DatabaseKey, UTXOShard> utxoShardUncommittedCache;
@@ -75,6 +78,11 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     private int shardMaxAge;
     // Ordered queue of versioned shards (dbKey, deletion height), oldest shard first
     private Deque<VersionedUTXOShardIndex> versionedShards;
+
+    // Cache for modified Merkle tree nodes in between two batch commits (e.g., during block verification)
+    private LRUCache<Sha256Hash> merkleNodeCache;
+    private Map<DatabaseKey, Sha256Hash> merkleNodeUncommittedCache;
+    private Set<DatabaseKey> merkleNodeUncommittedDeletedCache;
 
 
     public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, int shardMaxAge) {
@@ -111,7 +119,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     @Override
     protected void openDB() {
         super.openDB();
-        utxoShardCache = new LRUShardCache(openOutCache, 0.75f);
+        utxoShardCache = new LRUCache<UTXOShard>(openOutCache, 0.75f);
+        merkleNodeCache = new LRUCache<Sha256Hash>(openOutCache, 0.75f);
         // Disable the legacy UTXO cache or force it to produce exceptions
         utxoCache = null;
     }
@@ -126,7 +135,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     @Override
     public void resetStore() {
         super.resetStore();
-        utxoShardCache = new LRUShardCache(openOutCache, 0.75f);
+        utxoShardCache = new LRUCache<UTXOShard>(openOutCache, 0.75f);
+        merkleNodeCache = new LRUCache<Sha256Hash>(openOutCache, 0.75f);
         // Disable the legacy UTXO cache or force it to produce exceptions
         utxoCache = null;
     }
@@ -148,6 +158,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         try {
             utxoShardUncommittedCache = new HashMap<DatabaseKey, UTXOShard>();
             utxoShardUncommittedDeletedCache = new HashSet<DatabaseKey>();
+            merkleNodeUncommittedCache = new HashMap<DatabaseKey, Sha256Hash>();
+            merkleNodeUncommittedDeletedCache = new HashSet<DatabaseKey>();
             // Disable the legacy UTXO cache or force it to produce exceptions
             utxoUncommittedCache = null;
             utxoUncommittedDeletedCache = null;
@@ -163,13 +175,13 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
         beginMethod("commitDatabaseBatchWrite");
         try {
+            // Disable UTXOs legacy uncommitted caches
             uncommited = null;
             uncommitedDeletes = null;
 
             db.write(batch);
-            // order of these is not important as we only allow entry to be in one
-            // or the other.
-            // must update cache with uncommitted adds/deletes.
+
+            // Flush uncommitted shards into the main cache
             for (Map.Entry<DatabaseKey, UTXOShard> entry : utxoShardUncommittedCache.entrySet()) {
                 utxoShardCache.put(entry.getKey(), entry.getValue());
             }
@@ -179,6 +191,17 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             }
             utxoShardUncommittedDeletedCache = null;
 
+            // Flush uncommitted merkle nodes into the main cache
+            for (Map.Entry<DatabaseKey, Sha256Hash> entry : merkleNodeUncommittedCache.entrySet()) {
+                merkleNodeCache.put(entry.getKey(), entry.getValue());
+            }
+            merkleNodeUncommittedCache = null;
+            for (DatabaseKey entry : merkleNodeUncommittedDeletedCache) {
+                merkleNodeCache.remove(entry);
+            }
+            merkleNodeUncommittedDeletedCache = null;
+
+            // Temporarily disable uncommitted caches
             autoCommit = true;
 
             try {
@@ -206,6 +229,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     public void abortDatabaseBatchWrite() throws BlockStoreException {
         utxoShardUncommittedCache = null;
         utxoShardUncommittedDeletedCache = null;
+        merkleNodeUncommittedCache = null;
+        merkleNodeUncommittedDeletedCache = null;
         super.abortDatabaseBatchWrite();
     }
 
@@ -313,9 +338,10 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                 }
                 // Check if we have an uncommitted entry
                 result = utxoShardUncommittedCache.get(dbKey);
-                if (result == null)
+                if (result == null) {
+                    // And lastly above check if we have a committed cached entry
                     result = utxoShardCache.get(dbKey);
-                // And lastly above check if we have a committed cached entry
+                }
             }
             if (result != null) {
                 hit++;
@@ -658,6 +684,115 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         return super.getOpenTransactionOutputs(addresses);
     }
 
+    /** Return the index of a shard in the UTXO Merkle tree **/
+    public int getMerkleLeafIndex(UTXOShardKey shardKey) {
+        // Breadth-first complete tree traversal for serialization
+        // index = 0
+        // for each bit in flags:
+        //     index = 2 * index + 1 + bit
+        byte[] array = shardKey.getBytes();
+        int index = 0;
+        for (int i = PrefixShardingPolicy.getKeyLengthInBit()-1; i >= 0; i--) {
+            index = 2 * index + 1 + (Utils.checkBitLE(array, i) ? 1 : 0);
+        }
+        return index;
+    }
+
+    /** Return the dbKey needed to access the hash of a UTXO Merkle node from its index in the tree **/
+    public DatabaseKey getMerkleNodeDbKey(int index) {
+        byte[] dbKey = new byte[DB_KEY_LENGTH_UTXO_MERKLE_TREE];
+        dbKey[0] = (byte) KeyTypeExtended.UTXO_MERKLE_TREE_CURRENT.ordinal();
+        Utils.uint32ToByteArrayLE(index, dbKey, 1);
+        return DatabaseKey.wrap(dbKey);
+    }
+
+    /** Return the hash of a node in the UTXO Merkle tree **/
+    public Sha256Hash getMerkleNode(int index) throws BlockStoreException {
+        beginMethod("getMerkleNode");
+        try {
+            Sha256Hash result = null;
+            DatabaseKey dbKey = getMerkleNodeDbKey(index);
+
+            if (autoCommit) {
+                result = merkleNodeCache.get(dbKey);
+            } else {
+                // Check if we have an uncommitted delete.
+                if (merkleNodeUncommittedDeletedCache.contains(dbKey)) {
+                    hit++;
+                    return result;
+                }
+                // Check if we have an uncommitted entry
+                result = merkleNodeUncommittedCache.get(dbKey);
+                if (result == null) {
+                    // And lastly above check if we have a committed cached entry
+                    result = merkleNodeCache.get(dbKey);
+                }
+            }
+            if (result != null) {
+                hit++;
+                return result;
+            }
+            miss++;
+
+            // No luck from the cache, ask the db
+            byte[] inbytes = batchGet(dbKey.getBytes());
+            if (inbytes == null) {
+                return null;
+            }
+            ByteArrayInputStream bis = new ByteArrayInputStream(inbytes);
+            byte[] hashBytes = new byte[Sha256Hash.LENGTH];
+            if (bis.read(hashBytes) != Sha256Hash.LENGTH)
+                throw new BlockStoreException("EOF while reading a merkle node from database");
+            return Sha256Hash.wrap(hashBytes);
+        } catch (IOException e) {
+            throw new BlockStoreException("IOException while reading a merkle node from database");
+        } finally {
+            endMethod("getMerkleNode");
+        }
+    }
+
+    public void putMerkleNode(Sha256Hash value, DatabaseKey dbKey) throws BlockStoreException {
+        beginMethod("putMerkleNode");
+        try {
+            batchPut(dbKey.getBytes(), value.getBytes());
+            if (autoCommit) {
+                merkleNodeCache.put(dbKey, value);
+            } else {
+                merkleNodeUncommittedCache.put(dbKey, value);
+                merkleNodeUncommittedDeletedCache.remove(dbKey);
+            }
+        } finally {
+            endMethod("putMerkleNode");
+        }
+    }
+
+    public void removeMerkleNode(int index) throws BlockStoreException {
+        beginMethod("removeMerkleNode");
+        try {
+            DatabaseKey dbKey = getMerkleNodeDbKey(index);
+
+            if (autoCommit) {
+                merkleNodeCache.remove(dbKey);
+            } else {
+                merkleNodeUncommittedDeletedCache.add(dbKey);
+                merkleNodeUncommittedCache.remove(dbKey);
+            }
+            batchDelete(dbKey.getBytes());
+        } finally {
+            endMethod("removeMerkleNode");
+        }
+    }
+
+    // Helper class for the queue used when updating the merkle tree
+    protected class PairNode {
+        public int index;
+        public UTXOShardKey shardKey;
+        public PairNode(int index, UTXOShardKey shardKey) {
+            this.index = index;
+            this.shardKey = shardKey;
+        }
+    }
+
     @Override
     public void setVerifiedChainHead(StoredBlock chainHead) throws BlockStoreException {
         // Ignore when opening database and setting the genesis block as chainhead before the constructor is finished
@@ -668,6 +803,69 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
 
         beginMethod("setVerifiedChainHead");
         try {
+
+            /** Update the UTXO Merkle tree **/
+
+            // Get the tree leaf index of all the shards that were modified by this block
+            Queue<PairNode> nodes = new LinkedList<PairNode>();
+            HashSet<Integer> modifiedNodes = new HashSet<Integer>();
+            for (UTXOShardKey shardKey : PrefixShardingPolicy.getAllKeysFor(chainHead.getHeader().getHash(), this)) {
+                int index = getMerkleLeafIndex(shardKey);
+                nodes.add(new PairNode(index, shardKey));
+                modifiedNodes.add(index);
+            }
+
+            // for all the modified leaves and their parents, starting from the leaves
+            // TODO - version the node
+            // - update the node value based on (i) children's values, or (ii) new shard hash if the node is a leaf
+            // - enqueue the node's parent
+            while (!nodes.isEmpty()) {
+                PairNode node = nodes.poll();
+
+                // Compute the node new hash
+                Sha256Hash newValue = null;
+                if (node.shardKey == null) {
+                    // Non-leaf: update the node with its children's hashes (in a complete tree)
+                    Sha256Hash hashLeft = getMerkleNode(2 * node.index + 1);
+                    if (hashLeft == null) {
+                        hashLeft = Sha256Hash.ZERO_HASH;
+                    }
+                    Sha256Hash hashRight = getMerkleNode(2 * node.index + 2);
+                    if (hashRight == null) {
+                        hashRight = Sha256Hash.ZERO_HASH;
+                    }
+                    // From PartialMerkleTree.combineLeftRight()
+                    newValue = Sha256Hash.wrapReversed(Sha256Hash.hashTwice(
+                            Utils.reverseBytes(hashLeft.getBytes()), 0, Sha256Hash.LENGTH,
+                            Utils.reverseBytes(hashRight.getBytes()), 0, Sha256Hash.LENGTH));
+                } else {
+                    // Leaf: update the node with the shard hash
+                    newValue = Sha256Hash.ZERO_HASH;
+                    UTXOShard shard = getUTXOShard(node.shardKey);
+                    if (shard != null) {
+                        newValue = shard.getHash();
+                    }
+                }
+
+                // Update node's value
+                putMerkleNode(newValue, getMerkleNodeDbKey(node.index));
+
+                // Reached the root of the tree
+                if (node.index == 0) {
+                    break;
+                }
+                // Enqueue the parent node
+                int parentIndex = node.index / 2;
+                if (node.index % 2 == 0) {
+                    parentIndex--;
+                }
+                // Avoid processing the same node twice
+                if (!modifiedNodes.contains(parentIndex)) {
+                    modifiedNodes.add(parentIndex);
+                    nodes.add(new PairNode(parentIndex, null));
+                }
+            }
+
             int heightLimit = chainHead.getHeight() - shardMaxAge;
 
             // Remove shards that passed the age limit and update the stored list of versioned shards
@@ -679,8 +877,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                 removeVersionedUTXOShard(shard.getDbKey());
                 versionedShards.remove(shard);
             }
-
-            // Update the store <shardKey, version>
+            // Update the shards store <shardKey, version>
             storeShardsHistory();
 
             super.setVerifiedChainHead(chainHead);
@@ -799,6 +996,34 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             }
         } catch (BlockStoreException e) {
             log.error("Error getting a shard while dumping UTXO shard stats: ", e);
+        }
+    }
+
+    public void dumpMerkleTreeStats() {
+        try {
+            System.out.println("WARNING: parsing the UTXO Merkle tree...");
+            StringBuilder sb = new StringBuilder();
+            int nbNodes = 0;
+            int nbLeaves = 0;
+            int maxIndex = (int) (2 * Math.pow(2, PrefixShardingPolicy.getKeyLengthInBit()) - 1);
+            BigInteger bigModulo = BigInteger.valueOf(100000); // takes less space than a sha256
+            for (int index = 0; index < maxIndex; index++) {
+                Sha256Hash hash = getMerkleNode(index);
+                if (!hash.equals(Sha256Hash.ZERO_HASH)) {
+                    nbNodes++;
+                    if (index > Math.pow(2, PrefixShardingPolicy.getKeyLengthInBit()) - 2) {
+                        nbLeaves++;
+                        sb.append("" + hash.toBigInteger().mod(bigModulo) + "  ");
+                    }
+                }
+            }
+
+            System.out.println("UTXO Merkle root hash: " + getMerkleNode(getMerkleNodeDbKey(0))
+                    + "\tkeyLength: " + PrefixShardingPolicy.getKeyLengthInBit()
+                    + "\tleaves: " + nbLeaves + "\tnodes: " + nbNodes);
+            System.out.println("UTXO Merkle leaves mod 10e5: " + sb.toString());
+        } catch (BlockStoreException e) {
+            log.error("Error getting a tree node while dumping UTXO Merkle tree stats: ", e);
         }
     }
 }
