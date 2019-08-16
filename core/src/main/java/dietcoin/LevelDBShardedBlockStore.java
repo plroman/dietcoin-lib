@@ -67,24 +67,24 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
 
     private static final Logger log = LoggerFactory.getLogger(LevelDBShardedBlockStore.class);
 
+    // Versioning for shards, keep shards deleted in the last few blocks for cache and to send to diet nodes
+    protected int shardMaxAge;
+
     // LRU Cache for getUTXOShard
     protected LRUCache<UTXOShard> utxoShardCache;
-    // Additional cache to cope with case when transactions are rolled back
-    // e.g. when block fails to verify.
+    // Additional cache to cope with case when transactions are rolled back, e.g., when block fails to verify.
     protected Map<DatabaseKey, UTXOShard> utxoShardUncommittedCache;
     protected Set<DatabaseKey> utxoShardUncommittedDeletedCache;
 
-    // Versioning for shards, keep shards deleted in the last few blocks for cache and to send to diet nodes
-    private int shardMaxAge;
-    // Ordered queue of versioned shards (dbKey, deletion height), oldest shard first
-    private Deque<VersionedUTXOShardIndex> versionedShards;
-    // Ordered queue of versioned Merkle nodes with efficient get(), oldest node first
-    private LinkedHashMap<VersionedMerkleTreeNodeIndex, Sha256Hash> versionedMerkleNodes;
-
     // Cache for modified Merkle tree nodes in between two batch commits (e.g., during block verification)
-    private LRUCache<Sha256Hash> merkleNodeCache;
-    private Map<DatabaseKey, Sha256Hash> merkleNodeUncommittedCache;
-    private Set<DatabaseKey> merkleNodeUncommittedDeletedCache;
+    protected LRUCache<Sha256Hash> merkleNodeCache;
+    protected Map<DatabaseKey, Sha256Hash> merkleNodeUncommittedCache;
+    protected Set<DatabaseKey> merkleNodeUncommittedDeletedCache;
+
+    // Ordered queue of versioned shards (dbKey, deletion height), oldest shard first
+    protected Deque<VersionedUTXOShardIndex> versionedShards;
+    // Ordered queue of versioned Merkle nodes with efficient get(), oldest node first
+    protected LinkedHashMap<VersionedMerkleTreeNodeIndex, Sha256Hash> versionedMerkleNodes;
 
 
     public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, int shardMaxAge) {
