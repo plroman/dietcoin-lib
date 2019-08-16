@@ -34,6 +34,11 @@ abstract public class SingleHashMessage extends Message {
         length = cursor;
     }
 
+    @Override
+    public String toString() {
+        return "message " + getMessageName() + " with hash: " + getBlockHash();
+    }
+
     /**
      * Get the hash contained in the message.
      */
@@ -43,4 +48,6 @@ abstract public class SingleHashMessage extends Message {
     public Sha256Hash getBlockHash() {
         return getContentHash();
     }
+
+    abstract public String getMessageName();
 }

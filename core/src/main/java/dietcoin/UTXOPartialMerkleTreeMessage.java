@@ -13,6 +13,8 @@ import org.bitcoinj.core.Sha256Hash;
  * https://bitcoin.org/en/developer-reference#merkleblock
  *  **/
 public class UTXOPartialMerkleTreeMessage extends PartialMerkleTree {
+    public static final String NAME = "utxomtree";
+
     /** Used when creating a tree to answer a getutxomtree query **/
     public UTXOPartialMerkleTreeMessage(NetworkParameters params, byte[] bits, List<Sha256Hash> hashes, int origTxCount) {
         super(params, bits, hashes, origTxCount);

@@ -15,6 +15,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class GetUTXOShardsMessage extends Message {
+    public static final String NAME = "getshards"; // "getutxoshards" is 13 char long but names are capped at 12
+
     private static final Logger log = LoggerFactory.getLogger(GetUTXOShardsMessage.class);
 
     private List<UTXOShard> shards;

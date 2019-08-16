@@ -80,14 +80,14 @@ public class BitcoinSerializer extends MessageSerializer {
         names.put(RejectMessage.class, "reject");
         names.put(GetUTXOsMessage.class, "getutxos");
         names.put(UTXOsMessage.class, "utxos");
-        /** Dietcoin specific */
-        names.put(GetUTXOShardsMessage.class, "getshards"); // Max 12 char, "getutxoshards" is 13 long
-        names.put(GetUTXOShardsForBlockMessage.class, "getshardsblk");
-        names.put(UTXOShardsMessage.class, "shards");
-        names.put(GetUTXOPartialMerkleTreeMessage.class, "getutxomtree");
-        names.put(UTXOPartialMerkleTreeMessage.class, "utxomtree");
-        names.put(GetUTXOMerkleRootMessage.class, "getutxomroot");
-        names.put(UTXOMerkleRootMessage.class, "utxomroot");
+        /** Dietcoin specific, names must be 12 characters long maximum */
+        names.put(GetUTXOShardsMessage.class, GetUTXOShardsMessage.NAME);
+        names.put(GetUTXOShardsForBlockMessage.class, GetUTXOShardsForBlockMessage.NAME);
+        names.put(UTXOShardsMessage.class, UTXOShardsMessage.NAME);
+        names.put(GetUTXOPartialMerkleTreeMessage.class, GetUTXOPartialMerkleTreeMessage.NAME);
+        names.put(UTXOPartialMerkleTreeMessage.class, UTXOPartialMerkleTreeMessage.NAME);
+        names.put(GetUTXOMerkleRootMessage.class, GetUTXOMerkleRootMessage.NAME);
+        names.put(UTXOMerkleRootMessage.class, UTXOMerkleRootMessage.NAME);
     }
 
     /**
@@ -199,7 +199,7 @@ public class BitcoinSerializer extends MessageSerializer {
         try {
             return makeMessage(header.command, header.size, payloadBytes, hash, header.checksum);
         } catch (Exception e) {
-            throw new ProtocolException("Error deserializing message " + HEX.encode(payloadBytes) + "\n", e);
+            throw new ProtocolException("Error deserializing message " + header.command + "\n", e);
         }
     }
 
@@ -250,19 +250,19 @@ public class BitcoinSerializer extends MessageSerializer {
             return new GetUTXOsMessage(params, payloadBytes);
 
         /** Dietcoin specific */
-        } else if (command.equals("getshards")) {
+        } else if (command.equals(GetUTXOShardsMessage.NAME)) {
             return new GetUTXOShardsMessage(params, payloadBytes);
-        } else if (command.equals("getshardsblk")) {
+        } else if (command.equals(GetUTXOShardsForBlockMessage.NAME)) {
             return new GetUTXOShardsForBlockMessage(params, payloadBytes);
-        } else if (command.equals("shards")) {
+        } else if (command.equals(UTXOShardsMessage.NAME)) {
             return new UTXOShardsMessage(params, payloadBytes);
-        } else if (command.equals("getutxomtree")) {
+        } else if (command.equals(GetUTXOPartialMerkleTreeMessage.NAME)) {
             return new GetUTXOPartialMerkleTreeMessage(params, payloadBytes);
-        } else if (command.equals("utxomtree")) {
+        } else if (command.equals(UTXOPartialMerkleTreeMessage.NAME)) {
             return new UTXOPartialMerkleTreeMessage(params, payloadBytes);
-        } else if (command.equals("getutxomroot")) {
+        } else if (command.equals(GetUTXOMerkleRootMessage.NAME)) {
             return new GetUTXOMerkleRootMessage(params, payloadBytes);
-        } else if (command.equals("utxomroot")) {
+        } else if (command.equals(UTXOMerkleRootMessage.NAME)) {
             return new UTXOMerkleRootMessage(params, payloadBytes);
 
         } else {

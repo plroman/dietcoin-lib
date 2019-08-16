@@ -14,6 +14,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class UTXOShardsMessage extends Message {
+    public static final String NAME = "shards";
+
     private static final Logger log = LoggerFactory.getLogger(UTXOShardsMessage.class);
 
     private List<UTXOShard> shards;
