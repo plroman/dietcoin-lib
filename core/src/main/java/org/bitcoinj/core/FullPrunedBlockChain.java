@@ -119,15 +119,14 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
         StoredBlock newBlock = storedPrev.build(block.cloneAsHeader());
         StoredUndoableBlock undoableBlock = blockStore.getUndoBlock(block.getHash());
 
-        // Store the height of the block in the transactions to later be able to rollback the UTXO set
-        for (Transaction tx : block.transactions) {
-            tx.setInBlockOfHeight(newBlock.getHeight());
-        }
-
         if (undoableBlock != null || block.transactions == null) {
             // txs are already stored in a StoredUndoableBlock or the block is a header
             blockStore.put(newBlock);
         } else {
+            // Store the height of the block in the transactions to later be able to rollback the UTXO set
+            for (Transaction tx : block.transactions) {
+                tx.setInBlockOfHeight(newBlock.getHeight());
+            }
             // txs aren't stored yet, need to store them
             blockStore.put(newBlock, new StoredUndoableBlock(newBlock.getHeader().getHash(), block.transactions));
         }
