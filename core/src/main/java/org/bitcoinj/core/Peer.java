@@ -2306,29 +2306,10 @@ public class Peer extends PeerSocketHandler {
         return future;
     }
 
-    // Helper class to build a partial Merkle tree of UTXO shards
-    protected class MerkleNode {
-        int index;
-        Sha256Hash hash;
-        boolean flag;
-        protected MerkleNode(int index, Sha256Hash hash, boolean flag) {
-            this.index = index;
-            this.hash = hash;
-            this.flag = flag;
-        }
-    }
-
     /**
      * Process a query for a partial UTXO Merkle tree that proves the authenticity of all the UTXO shards modified in this block.
      */
     protected void processGetUTXOPartialMerkleTreeMessage(GetUTXOPartialMerkleTreeMessage m) {
-        /* Algo:
-         * 1- Find the modified shard and get their keys, hashes and index in the tree
-         * 2- Find all the nodes in tree that must be used in the partial tree, start from the leaves and parse up
-         *    https://bitcoin.org/en/developer-reference#merkleblock
-         * 3- Build the partial tree from the root down by polling the set of nodes that must be put in the tree
-         */
-
         if (!(m instanceof GetUTXOPartialMerkleTreeMessage)) {
             log.warn("{}: Wrong method call, can only work with GetUTXOPartialMerkleTreeMessage", getAddress());
         }
@@ -2350,95 +2331,11 @@ public class Peer extends PeerSocketHandler {
             // Need to use the previous block hash to get the merkle nodes necessary to verify the queried block
             Sha256Hash queryDate = store.get(m.getBlockHash()).getHeader().getPrevBlockHash();
 
-            // Extract the key and hash for each shard that is a leaf of the tree
+            // Find all the shards that must be a leaf of the tree
             Set<UTXOShard> shards = store.getAllShardsModifiedByBlock(m.getBlockHash());
-            List<MerkleNode> leaves = new LinkedList<Peer.MerkleNode>();
-            for (UTXOShard shard : shards) {
-                int index = store.getMerkleLeafIndex(shard.getKey());
-                leaves.add(new MerkleNode(index, shard.getHash(), true));
-            }
 
             // Reconstruct the partial tree by finding the hash of each parent/sibling of the leaves
-
-            // Map<index of the node in the tree, node data to reply>
-            Map<Integer, MerkleNode> nodes = new HashMap<Integer, Peer.MerkleNode>();
-            for (MerkleNode leaf: leaves) {
-                MerkleNode node = leaf;
-                nodes.put(node.index, node);
-
-                while (node.index != 0) {
-                    int siblingIndex = node.index + 1;
-                    int parentIndex = (node.index - 1) / 2;
-                    if (node.index % 2 == 0) {
-                        // Current node is the right sibling
-                        siblingIndex = node.index - 1;
-                        parentIndex = node.index / 2 - 1;
-                    }
-
-                    // Add sibling node in the tree set, make sure not to erase a previous node set with a 1 flag
-                    if (!nodes.containsKey(siblingIndex)) {
-                        Sha256Hash siblingHash = store.getMostFittingMerkleNode(siblingIndex, queryDate);
-                        if (siblingHash == null) {
-                            log.warn("{}: not finding a Merkle node when computing a partial tree for received query : {}", getAddress(), m);
-                        }
-                        MerkleNode siblingNode = new MerkleNode(siblingIndex, siblingHash, false);
-                        nodes.put(siblingIndex, siblingNode);
-                    }
-
-                    // Only update parent node if it's already present in the set with its flag unset
-                    if (nodes.containsKey(parentIndex)) {
-                        MerkleNode parentNode = nodes.get(parentIndex);
-                        if (!parentNode.flag) {
-                            parentNode.flag = true;
-                            nodes.put(parentIndex, parentNode);
-                        }
-                        // The parent branch has already been treated
-                        break;
-                    }
-
-                    // First time treating the parent node, add it to the set and iterate the loop with it
-                    Sha256Hash parentHash = store.getMostFittingMerkleNode(parentIndex, queryDate);
-                    if (parentHash == null) {
-                        log.warn("{}: not finding a Merkle node when computing a partial tree for received query : {}", getAddress(), m);
-                    }
-                    MerkleNode parentNode = new MerkleNode(parentIndex, parentHash, true);
-                    nodes.put(parentIndex, parentNode);
-
-                    node = parentNode;
-                }
-            }
-
-            // Parse the tree from root to leaves and construct the reply
-            int smallestLeafIndex = (int) Math.pow(2, PrefixShardingPolicy.getKeyLengthInBit()) - 1;
-            List<Sha256Hash> pmtHashes = new ArrayList<Sha256Hash>();
-            byte[] pmtFlags = new byte[(int) Math.ceil(nodes.size() / 8.0)];
-            int bitCounter = 0;
-            Deque<Integer> stack = new LinkedList<Integer>();
-            stack.addFirst(0); // root
-            while (!stack.isEmpty()) {
-                int index = stack.removeFirst();
-                MerkleNode node = nodes.get(index);
-                if (node == null) {
-                    // Not a node of interest
-                    continue;
-                }
-
-                // Push hash if the node is a leaf or not a leaf and flag set to false
-                if (node.index >= smallestLeafIndex || (node.index < smallestLeafIndex && !node.flag)) {
-                    pmtHashes.add(node.hash);
-                }
-
-                if (node.flag) {
-                    Utils.setBitLE(pmtFlags, bitCounter);
-                }
-
-                stack.addFirst(node.index * 2 + 2); // right branch
-                stack.addFirst(node.index * 2 + 1); // left branch
-                bitCounter++;
-            }
-
-            int sizeLeafset = (int) Math.pow(2, PrefixShardingPolicy.getKeyLengthInBit());
-            reply = new UTXOPartialMerkleTreeMessage(params, pmtFlags, pmtHashes, sizeLeafset);
+            reply = UTXOPartialMerkleTreeMessage.buildFromShards(store, shards, queryDate);
         } catch (BlockStoreException e) {
             log.warn("{}: Failing to process part of the getutxomtree query received: {}", getAddress(), m);
             log.warn(e.getMessage());
@@ -2447,7 +2344,6 @@ public class Peer extends PeerSocketHandler {
             lock.unlock();
         }
     }
-
 
     protected void processUTXOPartialMerkleTreeMessage(UTXOPartialMerkleTreeMessage m) {
         if (!(m instanceof UTXOPartialMerkleTreeMessage)) {

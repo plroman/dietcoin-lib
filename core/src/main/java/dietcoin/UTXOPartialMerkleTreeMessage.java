@@ -1,15 +1,22 @@
 package dietcoin;
 
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 
 import org.bitcoinj.core.Context;
 import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.core.PartialMerkleTree;
 import org.bitcoinj.core.ProtocolException;
 import org.bitcoinj.core.Sha256Hash;
+import org.bitcoinj.core.Utils;
+import org.bitcoinj.store.BlockStoreException;
 
 /**
  * The structure and protocol messages for sharing partial Merkle tree to prove the inclusion of transactions
@@ -19,7 +26,7 @@ import org.bitcoinj.core.Sha256Hash;
 public class UTXOPartialMerkleTreeMessage extends PartialMerkleTree {
     public static final String NAME = "utxomtree";
 
-    /** Dummy constructor for updateTreeDatabase() */
+    /** Dummy constructor for the static methods */
     protected UTXOPartialMerkleTreeMessage() {
         super(Context.get().getParams(), null, null, 0);
         store = null;
@@ -124,5 +131,125 @@ public class UTXOPartialMerkleTreeMessage extends PartialMerkleTree {
                 nodes.add(dummy.new PairNode(parentIndex, null));
             }
         }
+    }
+
+    // Helper class to build a partial Merkle tree based on UTXO shards
+    protected class MerkleNode {
+        int index;
+        Sha256Hash hash;
+        boolean flag;
+        protected MerkleNode(int index, Sha256Hash hash, boolean flag) {
+            this.index = index;
+            this.hash = hash;
+            this.flag = flag;
+        }
+    }
+
+    /**
+     * Build a full-fledged Merkle tree based on UTXO shards given as parameters.
+     * Searches through the versioned Merkle nodes to find the ones corresponding to the pair (shards, queryDate).
+     * There are 2^x shards, which results in a complete tree, so there is no need to worry about tree nodes not
+     * having siblings, so no need to hash such node twice as the doc says.
+     * */
+    public static UTXOPartialMerkleTreeMessage buildFromShards(LevelDBShardedBlockStore store,
+            Set<UTXOShard> shards, Sha256Hash queryDate) throws BlockStoreException {
+        /**
+         * Algo:
+         * 1- From the shards, get their keys, hashes and index in the tree
+         * 2- Find all the nodes in tree that must be used in the partial tree, start from the leaves and parse up
+         *    https://bitcoin.org/en/developer-reference#merkleblock
+         * 3- Build the partial tree from the root down by polling the set of nodes that must be put in the tree
+         */
+
+        // Dummy object to be allowed to use the MerkleNode class
+        UTXOPartialMerkleTreeMessage dummy = new UTXOPartialMerkleTreeMessage();
+
+        // Convert the shards into Merkle tree leaves
+        List<MerkleNode> leaves = new LinkedList<MerkleNode>();
+        for (UTXOShard shard : shards) {
+            int index = store.getMerkleLeafIndex(shard.getKey());
+            leaves.add(dummy.new MerkleNode(index, shard.getHash(), true));
+        }
+
+        // Map<index of the node in the tree, node data to reply>
+        Map<Integer, MerkleNode> nodes = new HashMap<Integer, MerkleNode>();
+        for (MerkleNode leaf: leaves) {
+            MerkleNode node = leaf;
+            nodes.put(node.index, node);
+
+            while (node.index != 0) {
+                int siblingIndex = node.index + 1;
+                int parentIndex = (node.index - 1) / 2;
+                if (node.index % 2 == 0) {
+                    // Current node is the right sibling
+                    siblingIndex = node.index - 1;
+                    parentIndex = node.index / 2 - 1;
+                }
+
+                // Add sibling node in the tree set, make sure not to erase a previous node set with a 1 flag
+                if (!nodes.containsKey(siblingIndex)) {
+                    Sha256Hash siblingHash = store.getMostFittingMerkleNode(siblingIndex, queryDate);
+                    if (siblingHash == null) {
+                        throw new BlockStoreException("Cannot find Merkle node with index: " + siblingIndex +
+                                ", and queryDate: " + queryDate);                    }
+                    MerkleNode siblingNode = dummy.new MerkleNode(siblingIndex, siblingHash, false);
+                    nodes.put(siblingIndex, siblingNode);
+                }
+
+                // Only update parent node if it's already present in the set with its flag unset
+                if (nodes.containsKey(parentIndex)) {
+                    MerkleNode parentNode = nodes.get(parentIndex);
+                    if (!parentNode.flag) {
+                        parentNode.flag = true;
+                        nodes.put(parentIndex, parentNode); // TODO DTC: overkill?
+                    }
+                    // The parent branch has already been treated
+                    break;
+                }
+
+                // First time treating the parent node, add it to the set and iterate the loop with it
+                Sha256Hash parentHash = store.getMostFittingMerkleNode(parentIndex, queryDate);
+                if (parentHash == null) {
+                    throw new BlockStoreException("Cannot find Merkle node with index: " + parentIndex +
+                            ", and queryDate: " + queryDate);
+                }
+                MerkleNode parentNode = dummy.new MerkleNode(parentIndex, parentHash, true);
+                nodes.put(parentIndex, parentNode);
+
+                node = parentNode;
+            }
+        }
+
+        // Parse the tree from root to leaves and construct the final tree
+        int smallestLeafIndex = (int) Math.pow(2, PrefixShardingPolicy.getKeyLengthInBit()) - 1;
+        List<Sha256Hash> pmtHashes = new ArrayList<Sha256Hash>();
+        byte[] pmtFlags = new byte[(int) Math.ceil(nodes.size() / 8.0)];
+        int bitCounter = 0;
+        Deque<Integer> stack = new LinkedList<Integer>();
+        stack.addFirst(0); // root
+        while (!stack.isEmpty()) {
+            int index = stack.removeFirst();
+            MerkleNode node = nodes.get(index);
+            if (node == null) {
+                // Not a node of interest
+                continue;
+            }
+
+            // Push hash if the node is a leaf or not a leaf and flag set to false
+            if (node.index >= smallestLeafIndex || (node.index < smallestLeafIndex && !node.flag)) {
+                pmtHashes.add(node.hash);
+            }
+
+            if (node.flag) {
+                Utils.setBitLE(pmtFlags, bitCounter);
+            }
+
+            stack.addFirst(node.index * 2 + 2); // right branch
+            stack.addFirst(node.index * 2 + 1); // left branch
+            bitCounter++;
+        }
+
+        int sizeLeafset = (int) Math.pow(2, PrefixShardingPolicy.getKeyLengthInBit());
+        return new UTXOPartialMerkleTreeMessage(Context.get().getParams(), pmtFlags, pmtHashes, sizeLeafset);
     }
 }
