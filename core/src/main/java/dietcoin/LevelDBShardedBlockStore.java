@@ -907,14 +907,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         return versionedMerkleNodes.get(index);
     }
 
-    // Helper class for the queue used when updating the merkle tree
-    protected class PairNode {
-        public int index;
-        public UTXOShardKey shardKey;
-        public PairNode(int index, UTXOShardKey shardKey) {
-            this.index = index;
-            this.shardKey = shardKey;
-        }
+    public void updateMerkleTree(StoredBlock chainHead) throws BlockStoreException {
+        UTXOPartialMerkleTreeMessage.updateTreeDatabase(this, chainHead.getHeight(), chainHead.getHeader().getHash());
     }
 
     @Override
@@ -927,76 +921,6 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
 
         beginMethod("setVerifiedChainHead");
         try {
-
-            /** Update the UTXO Merkle tree **/
-
-            // Get the tree leaf index of all the shards that were modified by this block
-            Queue<PairNode> nodes = new LinkedList<PairNode>();
-            HashSet<Integer> modifiedNodes = new HashSet<Integer>();
-            for (UTXOShardKey shardKey : PrefixShardingPolicy.getAllKeysFor(chainHead.getHeader().getHash(), this)) {
-                int index = getMerkleLeafIndex(shardKey);
-                nodes.add(new PairNode(index, shardKey));
-                modifiedNodes.add(index);
-            }
-
-            // for all the modified leaves and their parents, starting from the leaves
-            // - version the node
-            // - update the node value based on (i) children's values, or (ii) new shard hash if the node is a leaf
-            // - enqueue the node's parent
-            while (!nodes.isEmpty()) {
-                PairNode node = nodes.poll();
-
-                // Compute the node new hash
-                Sha256Hash newValue = null;
-                if (node.shardKey == null) {
-                    // Non-leaf: update the node with its children's hashes (in a complete tree)
-                    Sha256Hash hashLeft = getMerkleNode(2 * node.index + 1);
-                    if (hashLeft == null) {
-                        hashLeft = Sha256Hash.ZERO_HASH;
-                    }
-                    Sha256Hash hashRight = getMerkleNode(2 * node.index + 2);
-                    if (hashRight == null) {
-                        hashRight = Sha256Hash.ZERO_HASH;
-                    }
-                    // From PartialMerkleTree.combineLeftRight()
-                    newValue = Sha256Hash.wrapReversed(Sha256Hash.hashTwice(
-                            Utils.reverseBytes(hashLeft.getBytes()), 0, Sha256Hash.LENGTH,
-                            Utils.reverseBytes(hashRight.getBytes()), 0, Sha256Hash.LENGTH));
-                } else {
-                    // Leaf: update the node with the shard hash
-                    newValue = Sha256Hash.ZERO_HASH;
-                    UTXOShard shard = getUTXOShard(node.shardKey);
-                    if (shard != null) {
-                        newValue = shard.getHash();
-                    }
-                }
-
-                // Update node's value and version its old value if there is one
-                Sha256Hash oldValue = getMerkleNode(node.index);
-                if (oldValue != null) {
-                    versionedMerkleNodes.put(new VersionedMerkleTreeNodeIndex(chainHead.getHeight(), node.index), oldValue);
-                    removeMerkleNode(node.index);
-                }
-                putMerkleNode(node.index, newValue);
-
-                // Reached the root of the tree
-                if (node.index == 0) {
-                    break;
-                }
-                // Enqueue the parent node
-                int parentIndex = node.index / 2;
-                if (node.index % 2 == 0) {
-                    parentIndex--;
-                }
-                // Avoid processing the same node twice
-                if (!modifiedNodes.contains(parentIndex)) {
-                    modifiedNodes.add(parentIndex);
-                    nodes.add(new PairNode(parentIndex, null));
-                }
-            }
-
-            /** Remove UTXO shards Merkle nodes that passed the age limit, shardMaxAge = no versioning **/
-
             int heightLimit = chainHead.getHeight() - shardMaxAge;
 
             // Remove shards that passed the age limit and update the stored list of versioned shards

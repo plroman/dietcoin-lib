@@ -26,6 +26,8 @@ import org.bitcoinj.wallet.Wallet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import dietcoin.LevelDBShardedBlockStore;
+
 import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.LinkedList;
@@ -586,6 +588,10 @@ public class FullPrunedBlockChain extends AbstractBlockChain {
     @Override
     protected void doSetChainHead(StoredBlock chainHead) throws BlockStoreException {
         checkState(lock.isHeldByCurrentThread());
+        if (blockStore instanceof LevelDBShardedBlockStore) {
+            // For Dietcoin-compatible full nodes
+            ((LevelDBShardedBlockStore) blockStore).updateMerkleTree(chainHead);
+        }
         blockStore.setVerifiedChainHead(chainHead);
         blockStore.commitDatabaseBatchWrite();
     }
