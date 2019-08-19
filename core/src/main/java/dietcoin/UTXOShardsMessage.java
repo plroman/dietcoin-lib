@@ -10,13 +10,9 @@ import org.bitcoinj.core.Message;
 import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.core.ProtocolException;
 import org.bitcoinj.core.Utils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class UTXOShardsMessage extends Message {
     public static final String NAME = "shards";
-
-    private static final Logger log = LoggerFactory.getLogger(UTXOShardsMessage.class);
 
     private List<UTXOShard> shards;
 
@@ -58,5 +54,4 @@ public class UTXOShardsMessage extends Message {
     public List<UTXOShard> getShards() {
         return shards;
     }
-
 }

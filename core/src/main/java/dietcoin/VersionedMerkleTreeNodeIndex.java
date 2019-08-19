@@ -7,15 +7,11 @@ import java.io.OutputStream;
 import java.util.Objects;
 
 import org.bitcoinj.core.Utils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * This class contains the metadata needed to store older versions of nodes of the UTXO Merkle tree.
  */
 public class VersionedMerkleTreeNodeIndex {
-    private static final Logger log = LoggerFactory.getLogger(VersionedMerkleTreeNodeIndex.class);
-
     private int deletionHeight;
     private int index;
 
