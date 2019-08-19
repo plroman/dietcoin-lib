@@ -552,6 +552,9 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                 // what is stored in cache if their is no versioned data
                 return null;
             }
+            if (!PrefixShardingPolicy.checkKeyValidity(shardKey)) {
+                return null;
+            }
 
             StoredBlock b = get(queryDate);
             if (b == null) {

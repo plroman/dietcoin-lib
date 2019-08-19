@@ -153,6 +153,13 @@ public class PrefixShardingPolicy {
         return allKeys;
     }
 
+    public static boolean checkKeyValidity(UTXOShardKey key) {
+        if (key.getBytes().length != Sha256Hash.LENGTH)
+            return false;
+        // TODO DTC: check only the first keyLength bits can be set?
+        return true;
+    }
+
     /**
      * Set the number of bits to use as prefix for the policy.
      * @param length Number of bits to use.
