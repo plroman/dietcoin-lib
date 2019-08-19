@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Objects;
 
+import org.bitcoinj.core.Sha256Hash;
 import org.bitcoinj.core.Utils;
 
 /**
@@ -13,11 +14,11 @@ import org.bitcoinj.core.Utils;
  */
 public class VersionedUTXOShardIndex {
     private int deletionHeight;
-    private DatabaseKey dbKey;
+    private UTXOShardKey shardKey;
 
-    public VersionedUTXOShardIndex(int deletionHeight, DatabaseKey levelDBKey) {
+    public VersionedUTXOShardIndex(int deletionHeight, UTXOShardKey shardKey) {
         this.deletionHeight = deletionHeight;
-        this.dbKey = levelDBKey;
+        this.shardKey = shardKey;
     }
 
     public VersionedUTXOShardIndex(InputStream in) throws IOException {
@@ -26,15 +27,15 @@ public class VersionedUTXOShardIndex {
             throw new EOFException();
         this.deletionHeight = (int) Utils.readUint32(deletionHeightBytes, 0);
 
-        byte[] dbKeyBytes = new byte[LevelDBShardedBlockStore.DB_KEY_LENGTH_UTXO_SHARD_VERSIONED];
-        if (in.read(dbKeyBytes) != LevelDBShardedBlockStore.DB_KEY_LENGTH_UTXO_SHARD_VERSIONED)
+        byte[] shardKeyBytes = new byte[Sha256Hash.LENGTH];
+        if (in.read(shardKeyBytes) != Sha256Hash.LENGTH)
             throw new EOFException();
-        this.dbKey = DatabaseKey.wrap(dbKeyBytes);
+        this.shardKey = UTXOShardKey.wrap(shardKeyBytes);
     }
 
     public void serializeToStream(OutputStream out) throws IOException {
         Utils.uint32ToByteStreamLE(deletionHeight, out);
-        out.write(getDbKey().getBytes());
+        out.write(getShardKey().getBytes());
     }
 
     @Override
@@ -42,19 +43,19 @@ public class VersionedUTXOShardIndex {
         if (this == o) return true;
         if (o == null || getClass() != o.getClass()) return false;
         VersionedUTXOShardIndex other = (VersionedUTXOShardIndex) o;
-        return deletionHeight == other.deletionHeight && dbKey.equals(other.dbKey);
+        return deletionHeight == other.deletionHeight && shardKey.equals(other.shardKey);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(deletionHeight, dbKey);
+        return Objects.hash(deletionHeight, shardKey);
     }
 
     public int getDeletionHeight() {
         return deletionHeight;
     }
 
-    public DatabaseKey getDbKey() {
-        return dbKey;
+    public UTXOShardKey getShardKey() {
+        return shardKey;
     }
 }
