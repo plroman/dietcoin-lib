@@ -305,24 +305,6 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
     }
 
-    public void storeVersionedMerkleNodes() throws BlockStoreException {
-        beginMethod("storeVersionedMerkleNodes");
-        try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            Utils.uint32ToByteStreamLE(versionedMerkleNodes.size(), bos);
-            for (VersionedMerkleTreeNodeIndex nodeIndex : versionedMerkleNodes.keySet()) {
-                nodeIndex.serializeToStream(bos);
-                Sha256Hash hash = versionedMerkleNodes.get(nodeIndex);
-                bos.write(hash.getBytes());
-            }
-            batchPut(getKey(KeyTypeExtended.UTXO_MERKLE_TREE_VERSIONED), bos.toByteArray());
-        } catch (IOException e) {
-            throw new BlockStoreException("Error storing UTXO Merkle tree nodes history to database: " + e);
-        } finally {
-            endMethod("storeVersionedMerkleNodes");
-        }
-    }
-
     public void readAndInitVersionedMerkleNodes() throws BlockStoreException {
         beginMethod("readAndInitVersionedMerkleNodes");
         try {
@@ -351,6 +333,25 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             endMethod("readAndInitVersionedMerkleNodes");
         }
     }
+
+    public void storeVersionedMerkleNodes() throws BlockStoreException {
+        beginMethod("storeVersionedMerkleNodes");
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            Utils.uint32ToByteStreamLE(versionedMerkleNodes.size(), bos);
+            for (VersionedMerkleTreeNodeIndex nodeIndex : versionedMerkleNodes.keySet()) {
+                nodeIndex.serializeToStream(bos);
+                Sha256Hash hash = versionedMerkleNodes.get(nodeIndex);
+                bos.write(hash.getBytes());
+            }
+            batchPut(getKey(KeyTypeExtended.UTXO_MERKLE_TREE_VERSIONED), bos.toByteArray());
+        } catch (IOException e) {
+            throw new BlockStoreException("Error storing UTXO Merkle tree nodes history to database: " + e);
+        } finally {
+            endMethod("storeVersionedMerkleNodes");
+        }
+    }
+
 
     protected byte[] getKey(KeyTypeExtended keytype) {
         byte[] key = new byte[1];
@@ -598,6 +599,19 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         } finally {
             endMethod("getMostFittingShard");
         }
+    }
+
+    /** Remove shards that passed the age limit and update the stored list of versioned shards */
+    protected void removeOldVersionedUTXOShards(int heightLimit) throws BlockStoreException {
+        while (!versionedShards.isEmpty()) {
+            VersionedUTXOShardIndex vShard = versionedShards.getFirst();
+            if (vShard.getDeletionHeight() > heightLimit) {
+                break;
+            }
+            removeVersionedUTXOShard(vShard);
+            versionedShards.remove(vShard);
+        }
+        storeShardsHistory();
     }
 
     @Override
@@ -907,6 +921,22 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         return versionedMerkleNodes.get(index);
     }
 
+    /** Remove merkle nodes that passed the age limit and update the stored list of versioned Merkle nodes */
+    protected void removeOldVersionedMerkleNodes(int heightLimit) throws BlockStoreException {
+        Set<VersionedMerkleTreeNodeIndex> nodesToDelete = new HashSet<VersionedMerkleTreeNodeIndex>();
+        for (Iterator<VersionedMerkleTreeNodeIndex> it = versionedMerkleNodes.keySet().iterator(); it.hasNext();) {
+            VersionedMerkleTreeNodeIndex node = it.next();
+            if (node.getDeletionHeight() > heightLimit) {
+                break;
+            }
+            nodesToDelete.add(node);
+        }
+        for (VersionedMerkleTreeNodeIndex node : nodesToDelete) {
+            versionedMerkleNodes.remove(node);
+        }
+        storeVersionedMerkleNodes();
+    }
+
     public void updateMerkleTree(StoredBlock chainHead) throws BlockStoreException {
         UTXOPartialMerkleTreeMessage.updateTreeDatabase(this, chainHead.getHeight(), chainHead.getHeader().getHash());
     }
@@ -922,31 +952,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         beginMethod("setVerifiedChainHead");
         try {
             int heightLimit = chainHead.getHeight() - shardMaxAge;
-
-            // Remove shards that passed the age limit and update the stored list of versioned shards
-            while (!versionedShards.isEmpty()) {
-                VersionedUTXOShardIndex vShard = versionedShards.getFirst();
-                if (vShard.getDeletionHeight() > heightLimit) {
-                    break;
-                }
-                removeVersionedUTXOShard(vShard);
-                versionedShards.remove(vShard);
-            }
-            storeShardsHistory();
-
-            // Remove merkle nodes that passed the age limit and update the stored list of versioned Merkle nodes
-            Set<VersionedMerkleTreeNodeIndex> nodesToDelete = new HashSet<VersionedMerkleTreeNodeIndex>();
-            for (Iterator<VersionedMerkleTreeNodeIndex> it = versionedMerkleNodes.keySet().iterator(); it.hasNext();) {
-                VersionedMerkleTreeNodeIndex node = it.next();
-                if (node.getDeletionHeight() > heightLimit) {
-                    break;
-                }
-                nodesToDelete.add(node);
-            }
-            for (VersionedMerkleTreeNodeIndex node : nodesToDelete) {
-                versionedMerkleNodes.remove(node);
-            }
-            storeVersionedMerkleNodes();
+            removeOldVersionedUTXOShards(heightLimit);
+            removeOldVersionedMerkleNodes(heightLimit);
 
             super.setVerifiedChainHead(chainHead);
         } catch (DBException e) {
