@@ -14,6 +14,8 @@
 
 package org.bitcoinj.core;
 
+import static org.bitcoinj.core.Utils.HEX;
+
 import org.slf4j.*;
 
 import dietcoin.UTXOShard;
@@ -52,8 +54,14 @@ public class Context {
     /*
      * Specific to Dietcoin
      */
-    public static int DEFAULT_LENGTHBLOCKSTOFULLYVERIFY = 0;
-    private int lengthBlocksToFullyVerify;
+    private boolean isInReplay;
+
+    // Template mostly taken from BIP141 on seggregated witness
+    // 0x6a       OP_RETURN
+    // 0x24       push 36 bytes (4 of magic number + 32 for the hash itself)
+    // 0x8badf00d commitment header to know it's UTXO Merkle root
+    public static final byte[] UTXO_MROOT_COMMIT_HEADER = HEX.decode("6a248badf00d");
+    public static final int UTXO_MROOT_COMMIT_LENGTH = UTXO_MROOT_COMMIT_HEADER.length + Sha256Hash.LENGTH;
 
     /**
      * Creates a new context object. For now, this will be done for you by the framework. Eventually you will be
@@ -65,7 +73,6 @@ public class Context {
         log.info("Creating bitcoinj {} context.", VersionMessage.BITCOINJ_VERSION);
         this.confidenceTable = new TxConfidenceTable();
         this.params = params;
-        this.lengthBlocksToFullyVerify = DEFAULT_LENGTHBLOCKSTOFULLYVERIFY;
         lastConstructed = this;
         // We may already have a context in our TLS slot. This can happen a lot during unit tests, so just ignore it.
         slot.set(this);
@@ -86,18 +93,10 @@ public class Context {
         this.ensureMinRequiredFee = ensureMinRequiredFee;
     }
 
-    /*
-     * Added for Dietcoin
-     */
-    public Context(NetworkParameters params, int numberBlocksToFullyVerify, int UTXOShardKeyLength) {
+    /** Dietcoin constructor for the replay experiments */
+    public Context(NetworkParameters params, boolean isInReplay) {
         this(params);
-        this.lengthBlocksToFullyVerify = numberBlocksToFullyVerify;
-    }
-
-    public Context(NetworkParameters params, int eventHorizon, Coin feePerKb, boolean ensureMinRequiredFee,
-            int numberBlocksToFullyVerify, int UTXOShardKeyLength) {
-        this(params, eventHorizon, feePerKb, ensureMinRequiredFee);
-        this.lengthBlocksToFullyVerify = numberBlocksToFullyVerify;
+        this.isInReplay = isInReplay;
     }
 
     private static volatile Context lastConstructed;
@@ -213,10 +212,8 @@ public class Context {
         return ensureMinRequiredFee;
     }
 
-    /*
-     * Specific for Dietcoin
-     */
-    public int getLengthBlocksToFullyVerify() {
-        return lengthBlocksToFullyVerify;
+    /** Dietcoin specific */
+    public boolean isInReplay() {
+        return isInReplay;
     }
 }

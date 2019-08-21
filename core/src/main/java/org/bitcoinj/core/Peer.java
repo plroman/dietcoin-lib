@@ -917,8 +917,19 @@ public class Peer extends PeerSocketHandler {
                         Block block = new Block(params, storedBlock.getHeader().cloneAsHeader(), blockWithTx.getTransactions());
 
                         if (item.type == InventoryItem.Type.Block) {
+                            // Inject the UTXO Merkle root in the block if this is a Dietcoin replayer
+                            if (getVersionMessage().isDietcoinSupported() && context.isInReplay()) {
+                                LevelDBShardedBlockStore storeSh = (LevelDBShardedBlockStore) store;
+                                Sha256Hash utxoMRoot = storeSh.getMostFittingMerkleNode(0, storedBlock.getHeader().getHash());
+                                if (utxoMRoot != null) {
+                                    block.injectUTXOMerkleRoot(utxoMRoot);
+                                }
+                            }
+
                             sendMessage(block);
                         } else {
+                            // TODO DTC: handle UTXO MRoot injection with filtered blocks
+
                             // Cannot send a filtered block without a filter
                             if (vBloomFilter == null) {
                                 itemsNotFound.add(item);
@@ -1217,6 +1228,16 @@ public class Peer extends PeerSocketHandler {
         if (log.isDebugEnabled()) {
             log.debug("{}: Received broadcast block {}", getAddress(), m.getHashAsString());
         }
+
+        // Remove the UTXO Merkle root from the block now if this is a Dietcoin client, do it before other checks
+        if (getVersionMessage().isDietcoinSupported() && context.isInReplay()) {
+            Sha256Hash utxoMerkleRoot = m.extractUTXOMerkleRoot();
+            if (utxoMerkleRoot != null) {
+                LevelDBShardedBlockStore storeSh = (LevelDBShardedBlockStore) blockChain.getBlockStore();
+                storeSh.putMerkleRootCommitmentPending(m.getHash(), utxoMerkleRoot);
+            }
+        }
+
         // Was this block requested by getBlock()?
         if (maybeHandleRequestedData(m)) return;
         if (blockChain == null) {

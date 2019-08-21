@@ -97,7 +97,6 @@ public class Block extends Message {
     private long time;
     private long difficultyTarget; // "nBits"
     private long nonce;
-    @Nullable private Sha256Hash utxoMerkleRoot;
 
     // TODO: Get rid of all the direct accesses to this field. It's a long-since unnecessary holdover from the Dalvik days.
     /** If null, it means this object holds only the headers. */
@@ -124,7 +123,6 @@ public class Block extends Message {
         prevBlockHash = Sha256Hash.ZERO_HASH;
 
         length = HEADER_SIZE;
-        utxoMerkleRoot = null;
     }
 
     /**
@@ -206,7 +204,6 @@ public class Block extends Message {
         this.nonce = nonce;
         this.transactions = new LinkedList<Transaction>();
         this.transactions.addAll(transactions);
-        this.utxoMerkleRoot = null;
     }
 
     /**
@@ -305,6 +302,7 @@ public class Block extends Message {
     private void writeTransactions(OutputStream stream) throws IOException {
         // check for no transaction conditions first
         // must be a more efficient way to do this but I'm tired atm.
+        // Yeah me too buddy, me too.
         if (transactions == null) {
             return;
         }
@@ -865,36 +863,6 @@ public class Block extends Message {
         return transactions == null ? null : ImmutableList.copyOf(transactions);
     }
 
-    // Dietcoin specific
-    public Sha256Hash getUtxoMerkleRoot() {
-        if (utxoMerkleRoot != null) {
-            extractUtxoMerkleRoot();
-        }
-        return utxoMerkleRoot;
-    }
-
-    // The utxo merkle root is placed in an output of the block coinbase: the output's first bytes must be equal
-    // to a predefined bytearray and the following 32 bytes are the root
-    public void extractUtxoMerkleRoot() {
-        if (transactions == null) {
-            return;
-        }
-        for (TransactionOutput output: transactions.get(0).getOutputs()) {
-            // Template mostly taken from BIP141 on seggregated witness
-            // 0x6a       OP_RETURN
-            // 0x00       OP_0
-            // 0x8badfood commitment header
-            // TODO: see what OP_0 exactly does
-            // TODO: add a version number to not pollute the network
-            byte[] template = HEX.decode("0x6a008badfood");
-            byte[] header = Arrays.copyOfRange(output.getScriptPubKey().getProgram(), 0, template.length);
-            if (template.equals(header)) {
-                byte[] hash = Arrays.copyOfRange(output.getScriptPubKey().getProgram(), template.length, template.length+32);
-                utxoMerkleRoot = Sha256Hash.wrapReversed(hash);
-            }
-        }
-    }
-
     // ///////////////////////////////////////////////////////////////////////////////////////////////
     // Unit testing related methods.
 
@@ -1071,5 +1039,74 @@ public class Block extends Message {
      */
     public boolean isBIP65() {
         return version >= BLOCK_VERSION_BIP65;
+    }
+
+    /**
+     * Dietcoin specific
+     */
+
+    /**
+     * Add the UTXO Merkle root commitment as an output of the coinbase right before sending it.
+     */
+    public void injectUTXOMerkleRoot(Sha256Hash root) {
+        if (transactions == null) {
+            return;
+        }
+
+        byte[] scriptBytes = new byte[Context.UTXO_MROOT_COMMIT_LENGTH];
+        System.arraycopy(Context.UTXO_MROOT_COMMIT_HEADER, 0, scriptBytes, 0, Context.UTXO_MROOT_COMMIT_HEADER.length);
+        System.arraycopy(root.getReversedBytes(), 0, scriptBytes, Context.UTXO_MROOT_COMMIT_HEADER.length, Sha256Hash.LENGTH);
+        TransactionOutput commitment = new TransactionOutput(params, null, Coin.ZERO, scriptBytes);
+        transactions.get(0).addOutput(commitment);
+    }
+
+    /**
+     * Find and remove the UTXO Merkle root commitment in the coinbase of the block.
+     * The header (the first bytes) of the commitment are predefined and announce the output as a null data.
+     */
+    public Sha256Hash extractUTXOMerkleRoot() {
+        if (transactions == null) {
+            return null;
+        }
+
+        Sha256Hash utxoMerkleRoot = null;
+        int commitmentOutputIndex = -1;
+
+        // Find amongst the outputs of the coinbase which one starts with the predefined commitment header
+        for (int index = 0; index < transactions.get(0).length; index++ ) {
+            TransactionOutput output = transactions.get(0).getOutput(index);
+            byte[] outputHeader = new byte[Context.UTXO_MROOT_COMMIT_HEADER.length];
+            System.arraycopy(output.getScriptBytes(), 0, outputHeader, 0, Context.UTXO_MROOT_COMMIT_HEADER.length);
+
+            if (Arrays.equals(outputHeader, Context.UTXO_MROOT_COMMIT_HEADER)) {
+                commitmentOutputIndex = index;
+                // The UTXO Merkle root simply follows the header
+                byte[] hashBytes = new byte[Sha256Hash.LENGTH];
+                System.arraycopy(output.getScriptBytes(), Context.UTXO_MROOT_COMMIT_HEADER.length, hashBytes, 0, Sha256Hash.LENGTH);
+                utxoMerkleRoot = Sha256Hash.wrapReversed(hashBytes);
+                break;
+            }
+        }
+
+        // Only remove the commitment if it's an experiment, let it for a prod network (haha like it's going to happen)
+        if (!Context.get().isInReplay()) {
+            return utxoMerkleRoot;
+        }
+
+        // Create a new coinbase without the commitment in it to not fail tx merkle root checks
+        Transaction coinbase = transactions.remove(0);
+        Transaction newCoinbase = new Transaction(getParams());
+        for (TransactionInput input: coinbase.getInputs()) {
+            // A coinbase with inputs? Who knows, the earth is flat after all.
+            newCoinbase.addInput(input);
+        }
+        for (int index = 0; index < coinbase.getOutputs().size(); index++) {
+            if (index != commitmentOutputIndex) {
+                newCoinbase.addOutput(coinbase.getOutput(index));
+            }
+        }
+        transactions.add(0, newCoinbase);
+
+        return utxoMerkleRoot;
     }
 }
