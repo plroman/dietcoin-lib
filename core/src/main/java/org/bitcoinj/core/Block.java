@@ -863,6 +863,12 @@ public class Block extends Message {
         return transactions == null ? null : ImmutableList.copyOf(transactions);
     }
 
+    /** Returns a *mutable* list of transactions held in this block, or null if this object represents just a header. */
+    @Nullable
+    public List<Transaction> getTransactionsMutable() {
+        return transactions == null ? null : transactions;
+    }
+
     // ///////////////////////////////////////////////////////////////////////////////////////////////
     // Unit testing related methods.
 

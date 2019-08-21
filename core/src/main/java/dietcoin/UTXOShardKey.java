@@ -41,7 +41,7 @@ public class UTXOShardKey {
 
     @Override
     public String toString() {
-        return "UTXO shard key " + Utils.readUint32(getBytes(), 0);
+        return "" + Utils.readUint32(getBytes(), 0);
     }
 
     public byte[] getBytes() {

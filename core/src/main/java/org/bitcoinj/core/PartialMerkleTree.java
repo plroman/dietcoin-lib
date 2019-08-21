@@ -186,6 +186,7 @@ public class PartialMerkleTree extends Message {
             // overflowed the bits array - failure
             throw new VerificationException("PartialMerkleTree overflowed its bits array");
         }
+        Sha256Hash hash = null;
         boolean parentOfMatch = checkBitLE(matchedChildBits, used.bitsUsed++);
         if (height == 0 || !parentOfMatch) {
             // if at height 0, or nothing interesting below, use stored hash and do not descend
@@ -193,10 +194,9 @@ public class PartialMerkleTree extends Message {
                 // overflowed the hash array - failure
                 throw new VerificationException("PartialMerkleTree overflowed its hash array");
             }
-            Sha256Hash hash = hashes.get(used.hashesUsed++);
+            hash = hashes.get(used.hashesUsed++);
             if (height == 0 && parentOfMatch) // in case of height 0, we have a matched txid
                 matchedHashes.add(hash);
-            return hash;
         } else {
             // otherwise, descend into the subtrees to extract matched txids and hashes
             byte[] left = recursiveExtractHashes(height - 1, pos * 2, used, matchedHashes).getBytes(), right;
@@ -208,8 +208,10 @@ public class PartialMerkleTree extends Message {
                 right = left;
             }
             // and combine them before returning
-            return combineLeftRight(left, right);
+            hash = combineLeftRight(left, right);
         }
+        storeNode(height, pos, hash);
+        return hash;
     }
 
     protected static Sha256Hash combineLeftRight(byte[] left, byte[] right) {
@@ -258,6 +260,11 @@ public class PartialMerkleTree extends Message {
             throw new VerificationException("Got a CPartialMerkleTree that didn't need all the data it provided");
         
         return merkleRoot;
+    }
+
+    /** Used to store Merkle tree node in the database by the Dietcoin class */
+    protected void storeNode(int height, int pos, Sha256Hash hash) {
+        return;
     }
 
     public int getTransactionCount() {

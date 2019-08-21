@@ -4,13 +4,10 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
 import java.util.ArrayList;
-import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.ListIterator;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -21,125 +18,125 @@ import java.util.concurrent.FutureTask;
 
 import javax.annotation.Nullable;
 
-import org.bitcoinj.core.AbstractBlockChain;
 import org.bitcoinj.core.Block;
+import org.bitcoinj.core.BlockChain;
 import org.bitcoinj.core.Coin;
 import org.bitcoinj.core.Context;
-import org.bitcoinj.core.FilteredBlock;
 import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.core.Peer;
-import org.bitcoinj.core.PrunedException;
 import org.bitcoinj.core.Sha256Hash;
 import org.bitcoinj.core.StoredBlock;
+import org.bitcoinj.core.StoredUndoableBlock;
 import org.bitcoinj.core.Transaction;
 import org.bitcoinj.core.TransactionInput;
 import org.bitcoinj.core.TransactionOutPoint;
 import org.bitcoinj.core.TransactionOutput;
-import org.bitcoinj.core.TransactionOutputChanges;
 import org.bitcoinj.core.UTXO;
 import org.bitcoinj.core.VerificationException;
+import org.bitcoinj.params.MainNetParams;
 import org.bitcoinj.script.Script;
 import org.bitcoinj.script.Script.VerifyFlag;
-import org.bitcoinj.store.BlockStore;
 import org.bitcoinj.store.BlockStoreException;
 import org.bitcoinj.utils.ContextPropagatingThreadFactory;
+import org.bitcoinj.utils.VersionTally;
 import org.bitcoinj.wallet.Wallet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+/**
+ * A diet node is a mix of both an SPV node and a full node; it behaves like an SPV node for most
+ * of the sync process and can behave like a full node if a block of interest is amongst the last
+ * X blocks of the chain, with X parameterizable.
+ * Due to its dual nature, the code of this class is inspired from both BlockChain (SPV node) and
+ * FullPrunedBlockChain (full node).
+ */
+public class DietBlockChain extends BlockChain {
+    private static final int DEFAULT_SUBCHAIN_LENGTH_VERIFICATION = 0; // Defaults to an SPV behavior
 
-public class DietBlockChain extends AbstractBlockChain {
     private static final Logger log = LoggerFactory.getLogger(DietBlockChain.class);
 
     ExecutorService scriptVerificationExecutor = Executors.newFixedThreadPool(
             Runtime.getRuntime().availableProcessors(), new ContextPropagatingThreadFactory("Script verification"));
 
-    // Hashmap of StoredBlock
-    protected final BlockStore blockStore;
+    protected final LevelDBShardedBlockStore blockStore;
 
-    /*
-     * Specific to Dietcoin
-     */
-    private Set<Sha256Hash> blocksToDownload;
-    private int lengthBlocksToFullyVerify;
-    // NOTE: Can be replaced by a Set<Peer>, updated by subscribing this class to
-    // PeerGroup.addConnectedEventListener() PeerGroup.addDisconnectedEventListener()
-    private Peer downloaderPeer;
+    private int subchainLengthToVerify;
 
-    /*
-     * Constructors
-     */
+    // From AbstractBlockChain
+    private final VersionTally versionTally;
 
-    // A Context contains a NetworkParameters, bitcoinj is transitioning into Context
-    // Constructor with a list of wallets
-    public DietBlockChain(Context context, List<? extends Wallet> wallets, BlockStore blockStore) throws BlockStoreException {
-        super(context, wallets, blockStore);
+    // 1- context, listeners, subchain length (not an inherited constructor)
+    public DietBlockChain(Context context, List<Wallet> listeners, LevelDBShardedBlockStore blockStore, int subchainLengthToVerify) throws BlockStoreException {
+        super(context, listeners, blockStore);
         this.blockStore = blockStore;
-        this.blocksToDownload = new HashSet<Sha256Hash>();
-        this.lengthBlocksToFullyVerify = context.getLengthBlocksToFullyVerify();
+        this.subchainLengthToVerify = subchainLengthToVerify;
+        this.versionTally = new VersionTally(context.getParams());
+    }
+    // 2- context, listeners: calls 1
+    private DietBlockChain(Context context, List<Wallet> listeners, LevelDBShardedBlockStore blockStore) throws BlockStoreException {
+        this(context, listeners, blockStore, DEFAULT_SUBCHAIN_LENGTH_VERIFICATION);
+    }
+    // 3- params, listeners: calls 2
+    public DietBlockChain(NetworkParameters params, List<Wallet> listeners, LevelDBShardedBlockStore blockStore) throws BlockStoreException {
+        this(Context.getOrCreate(params), listeners, blockStore);
     }
 
-    public DietBlockChain(NetworkParameters params, List<? extends Wallet> wallets, BlockStore blockStore) throws BlockStoreException {
-        this(Context.getOrCreate(params), wallets, blockStore);
-    }
-
-    // Constructor with one wallet
-    public DietBlockChain(Context context, Wallet wallet, BlockStore blockStore) throws BlockStoreException {
-        this(context, new ArrayList<Wallet>(), blockStore);
+    // 4- context, wallet, subchain length (not an inherited constructor): calls 1
+    public DietBlockChain(Context context, Wallet wallet, LevelDBShardedBlockStore blockStore, int subchainLengthToVerify) throws BlockStoreException {
+        this(context, new ArrayList<Wallet>(), blockStore, subchainLengthToVerify);
         addWallet(wallet);
     }
-
-    public DietBlockChain(NetworkParameters params, Wallet wallet, BlockStore blockStore) throws BlockStoreException {
+    // 5- context, wallet: calls 4
+    public DietBlockChain(Context context, Wallet wallet, LevelDBShardedBlockStore blockStore) throws BlockStoreException {
+        this(context, wallet, blockStore, DEFAULT_SUBCHAIN_LENGTH_VERIFICATION);
+    }
+    // 6- params, wallet: calls 5
+    public DietBlockChain(NetworkParameters params, Wallet wallet, LevelDBShardedBlockStore blockStore) throws BlockStoreException {
         this(Context.getOrCreate(params), wallet, blockStore);
     }
 
-    // Constructor with no wallet, can't receive nor send money
-    public DietBlockChain(Context context, BlockStore blockStore) throws BlockStoreException {
-        this(context, new ArrayList<Wallet>(), blockStore);
+    // 7- context: calls 1
+    public DietBlockChain(Context context, LevelDBShardedBlockStore blockStore, int subchainLengthToVerify) throws BlockStoreException {
+        this(context, new ArrayList<Wallet>(), blockStore, subchainLengthToVerify);
+    }
+    // 8- context: calls 7
+    public DietBlockChain(Context context, LevelDBShardedBlockStore blockStore) throws BlockStoreException {
+        this(context, blockStore, DEFAULT_SUBCHAIN_LENGTH_VERIFICATION);
+    }
+    // 9- params: calls 8
+    public DietBlockChain(NetworkParameters params, LevelDBShardedBlockStore blockStore) throws BlockStoreException {
+        this(Context.getOrCreate(params), blockStore);
     }
 
-    public DietBlockChain(NetworkParameters params, BlockStore blockStore) throws BlockStoreException {
-        this(params, new ArrayList<Wallet>(), blockStore);
-    }
 
-    /*
-     * Implementation of interfaces
-     */
-
+    /** Add the block that may contain transactions to the store. Taken from FullPrunedBlockChain. */
     @Override
-    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader, boolean inMainChain)
+    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block block, boolean inMainChain)
             throws BlockStoreException, VerificationException {
-        StoredBlock newBlock = storedPrev.build(blockHeader);
-        blockStore.put(newBlock);
+        StoredBlock newBlock = storedPrev.build(block.cloneAsHeader());
+        StoredUndoableBlock undoableBlock = blockStore.getUndoBlock(block.getHash());
+
+        if (undoableBlock != null || block.getTransactionsMutable() == null) {
+            // txs are already stored in a StoredUndoableBlock or the block is a header
+            blockStore.put(newBlock);
+        } else {
+            // Store the height of the block in the transactions to later be able to rollback the UTXO set
+            for (Transaction tx : block.getTransactionsMutable()) {
+                tx.setInBlockOfHeight(newBlock.getHeight());
+            }
+            // txs aren't stored yet, need to store them
+            blockStore.put(newBlock, new StoredUndoableBlock(newBlock.getHeader().getHash(), block.getTransactionsMutable()));
+        }
         if (inMainChain) {
-            storedPrev.setNextBlockHash(blockHeader.getHash());
+            storedPrev.setNextBlockHash(block.getHash());
             blockStore.put(storedPrev);
         }
         return newBlock;
     }
 
-    @Deprecated
-    @Override
-    protected StoredBlock addToBlockStore(StoredBlock storedPrev, Block blockHeader,
-            TransactionOutputChanges txOutputChanges, boolean inMainChain) throws BlockStoreException, VerificationException {
-        throw new UnsupportedOperationException("Trying to store a block containing TransactionOutputChanges, not handled anymore.");
-    }
-
-    // Mostly copied from BlockChain
-    // Add block matching the bloom filter to a list of blocks to download
-    @Override
-    public boolean add(FilteredBlock block) throws VerificationException, PrunedException {
-        boolean success = super.add(block);
-        if (success) {
-            trackFilteredTransactions(block.getTransactionCount());
-            blocksToDownload.add(block.getHash());
-        }
-        return success;
-    }
-
     @Override
     protected void rollbackBlockStore(int height) throws BlockStoreException {
-        // TODO DTC
+        // FIXME DTC: handle rollbacks
         lock.lock();
         try {
             int currentHeight = getBestChainHeight();
@@ -163,96 +160,179 @@ public class DietBlockChain extends AbstractBlockChain {
         }
     }
 
-    // Copied from BlockChain
     @Override
     protected boolean shouldVerifyTransactions() {
         // Verify only some blocks, not all
         return false;
     }
 
+    /**
+     * The chainHead is the head of the headers, regardless of their block's transactions
+     * verification status.
+     */
     @Override
     protected void doSetChainHead(StoredBlock chainHead) throws BlockStoreException {
         blockStore.setChainHead(chainHead);
+        blockStore.commitDatabaseBatchWrite();
     }
 
     @Override
     protected void notSettingChainHead() throws BlockStoreException {
+        blockStore.abortDatabaseBatchWrite();
     }
 
-    @Override
-    protected StoredBlock getStoredBlockInCurrentScope(Sha256Hash hash) throws BlockStoreException {
-        return blockStore.get(hash);
+    /**
+     * The verifiedChainHead points to the most recent block which transactions have been verified
+     * thanks to the UTXOs queried from other nodes.
+     */
+    protected void setVerifiedChainHead(StoredBlock verifiedChainHead) throws BlockStoreException {
+        blockStore.setVerifiedChainHead(verifiedChainHead);
+        blockStore.commitDatabaseBatchWrite();
     }
 
-    @Override
-    protected void disconnectTransactions(StoredBlock block) throws PrunedException, BlockStoreException {
-        // TODO DTC
-        throw new UnsupportedOperationException();
-    }
 
-    @Override
-    protected TransactionOutputChanges connectTransactions(int height, Block block)
-            throws VerificationException, BlockStoreException {
-        throw new UnsupportedOperationException();
-    }
 
-    @Override
-    protected TransactionOutputChanges connectTransactions(StoredBlock newBlock)
-            throws VerificationException, BlockStoreException, PrunedException {
-        throw new UnsupportedOperationException();
-    }
 
-    // Parse the list of blocks to download and ask a peer to download the most recent ones
+    /**
+     * Called when the chain download is completed (at the same height as a peer), verify the correctness of
+     * the latest subchain of blocks by downloading the UTXO shards modified by each block and ensuring their
+     * authenticity by downloading a partial Merkle tree covering the UTXO shards.
+     */
     public void onChainDownloadComplete(Peer peer) {
-        // TODO: synchronized?
-        // Use this peer to download shards later
-        this.downloaderPeer = peer;
-        List<Future<Block>> downloadedBlocks = new LinkedList<Future<Block>>();
-        StoredBlock sBlock = chainHead;
+        /**
+         * Diet node algorithm on chain download completion:
+         * - compute which blocks to verify: either from height tip-subchainLength+1 to height of tip,
+         *   or from tip-subchainLength+1 to a block of interest (e.g., containing a tx from this node's wallet)
+         * - stored MRoot = query MRoot from the block previous to the first verified block, serves as a trust anchor
+         * for each block to verify:
+         * 1- query block
+         *    sanity check block header and block transactions
+         * 2- query partial MTree proving the shards modified by block
+         * 3- build MTree, compute MRoot
+         *    store MTree in database
+         * 4- verify computed MRoot vs block stored MRoot
+         *    (done before downloading shards because it's less bandwidth consuming)
+         * 5- query shards for block
+         * 6- verify shards against MTree leaves
+         * 7- verify block thanks to the downloaded shards and update shards with block
+         * 8- store updated MTree
+         * 9- verify MRoot in block against the now updated MTree
+         * 10- mark block as verified
+         */
 
-        while (!blocksToDownload.isEmpty() && sBlock.getHeight() > chainHead.getHeight() - lengthBlocksToFullyVerify) {
-            Sha256Hash hash = sBlock.getHeader().getHash();
-            if (blocksToDownload.contains(hash)) {
-                downloadedBlocks.add(peer.getBlock(hash));
-                blocksToDownload.remove(hash);
-            }
-            try {
-                sBlock = sBlock.getPrev(blockStore);
-            } catch (BlockStoreException e) {
-                throw new RuntimeException(e);
-            }
+        // No block to verify => fallback to SPV
+        if (subchainLengthToVerify < 1) {
+            return;
         }
 
-        verifyBlocks(downloadedBlocks);
-    }
+        // FIXME DTC: lock
+//        lock.lock();
+        try {
+            // Find the list of blocks to verify by iterating from the chain head
+            StoredBlock firstBlock = chainHead;
+            StoredBlock lastBlock = chainHead;
+            int firstBlockHeight = Math.max(1, chainHead.getHeight() - subchainLengthToVerify + 1); // don't verify the genesis block
+            while (firstBlock.getHeight() > firstBlockHeight) {
+                firstBlock = firstBlock.getPrev(blockStore);
+            }
 
-    private void verifyBlocks(List<Future<Block>> blocks) {
-        for (Future<Block> future : blocks) {
-            try {
-                Block block = future.get();
-                // Verify proof of work and block timestamp
-                block.verifyHeader();
-                // Verify the tx merkle root and whether the transactions are well-formed
-                block.verifyTransactions(blockStore.get(block.getHash()).getHeight(), EnumSet.noneOf(Block.VerifyFlag.class));
-                // Take the utxo Merkle Root from the coinbase
-                block.extractUtxoMerkleRoot();
-                // Fully verify transactions (existence of transactions in the UTXO downloaded from others)
+            // Download the trusted UTXO merkle root, from the block prior to the first verified blocks
+            Sha256Hash trustedBlockHash = firstBlock.getPrev(blockStore).getHeader().getHash();
+            Future<Sha256Hash> trustedUtxoMRoot = peer.getUTXOMerkleRootForBlock(trustedBlockHash);
+
+            Sha256Hash storedMRoot = trustedUtxoMRoot.get();
+            StoredBlock sBlock = firstBlock;
+            while (sBlock != null && sBlock.getHeight() <= lastBlock.getHeight()) {
+                Sha256Hash blockHash = sBlock.getHeader().getHash();
+                int blockHeight = sBlock.getHeight();
+                log.info("Starting verification of block " + blockHeight + " with hash " + blockHash);
+
+                // 1- Get block
+                Block block = peer.getBlock(blockHash).get();
+                if (block == null) {
+                    throw new VerificationException("Error downloading a block to verify: " + blockHash);
+                }
+                // The extraction of the UTXO Merkle root commitment from the block is done in Peer
+                addToBlockStore(blockStore.get(blockHash).getPrev(blockStore), block);
+
+                // Basic block header and transactions sanity check, no UTXO check here
+                block.verify(blockHeight, params.getBlockVerificationFlags(block, versionTally, blockHeight));
+
+                // 2- Download UTXO partial MTree complete enough to verify the block
+                Future<UTXOPartialMerkleTreeMessage> futTree = peer.getUTXOPartialMerkleTree(blockHash);
+                UTXOPartialMerkleTreeMessage tree = futTree.get();
+                tree.setStore(blockStore); // Enable node storing while computing the root
+
+                // 3- Compute UTXO MTree and its root, update the MTree in the database in the process
+                List<Sha256Hash> matchedTreeLeaves = new ArrayList<Sha256Hash>();
+                Sha256Hash computedMRoot = tree.getTxnHashAndMerkleRoot(matchedTreeLeaves);
+                Set<Sha256Hash> shardsInTree = new HashSet<Sha256Hash>(matchedTreeLeaves);
+
+                // 4- Verify downloaded MTree against block MRoot
+                if (!computedMRoot.equals(storedMRoot)) {
+                    throw new VerificationException("The computed UTXO Merkle root does not match"
+                            + " the one in the block of height " + blockHeight + ", hash " + blockHash);
+                }
+
+                // 5- Download shards for block
+                Future<List<UTXOShard>> futShards = peer.getUTXOShardsForBlock(blockHash);
+                List<UTXOShard> shards = futShards.get();
+
+                // 6- Verify shards against MTree
+                if (shardsInTree.size() < shards.size()) {
+                    throw new VerificationException("Not enough leaves in the UTXO MTree, can't check"
+                            + " authenticity of all the shards");
+                }
+                for (UTXOShard shard : shards) {
+                    if (!shardsInTree.contains(shard.getHash())) {
+                        throw new VerificationException("The UTXO shard with key " + shard.getKey().toString()
+                                + " is not in the Merkle tree sent by the remote peer, verification failed.");
+                    }
+                    blockStore.putUTXOShard(shard);
+                }
+
+                // 7- Verify block transactions and update UTXO shards in the process
                 verifyTransactions(block);
-            } catch (InterruptedException e) {
-                throw new RuntimeException(e);
-            } catch (ExecutionException e) {
-                throw new RuntimeException(e);
-            } catch (VerificationException e) {
-                throw new RuntimeException(e);
-            } catch (BlockStoreException e) {
-                throw new RuntimeException(e);
+
+                // 8- Update UTXO MTree with the new shard hashes and extract the MRoot
+                blockStore.updateMerkleTree(sBlock);
+                storedMRoot = blockStore.getMerkleNode(0);
+
+                // 9- Check stored MRoot against the one committed in block
+                if (!storedMRoot.equals(blockStore.getMerkleRootCommitment(blockHeight))) {
+                    throw new VerificationException("The updated UTXO Merkle root does not match"
+                            + " the one in the block of height " + blockHeight + ", hash " + blockHash);
+                }
+
+                // 10- Mark block as verified
+                setVerifiedChainHead(sBlock);
+
+                // Prepare next iteration
+                log.info("Complete verification of block " + blockHeight + " with hash " + blockHash);
+                sBlock = blockStore.get(sBlock.getNextBlockHash());
             }
+        } catch (BlockStoreException e) {
+            // FIXME DTC: proper exceptions
+            try { notSettingChainHead(); } catch (BlockStoreException e1) {}
+            throw new RuntimeException(e);
+        } catch (InterruptedException e) {
+            try { notSettingChainHead(); } catch (BlockStoreException e1) {}
+            throw new RuntimeException(e);
+        } catch (ExecutionException e) {
+            try { notSettingChainHead(); } catch (BlockStoreException e1) {}
+            throw new RuntimeException(e);
         }
+//        } finally {
+//            lock.unlock();
+//        }
     }
 
-    // Code mostly taken from FullPrunedBlockchain.connectTransactions()
+    /**
+     * Code mostly taken from FullPrunedBlockchain.connectTransactions()
+     */
     private void verifyTransactions(Block block) {
-        checkState(lock.isHeldByCurrentThread());
+        // FIXME DTC: lock
+//        checkState(lock.isHeldByCurrentThread());
         StoredBlock sBlock = null;
 
         try {
@@ -264,29 +344,6 @@ public class DietBlockChain extends AbstractBlockChain {
 
             if (block.getTransactions() == null) {
                 throw new RuntimeException("verifyTransactions called with Block that didn't have transactions!");
-            }
-
-            // Find the needed shards and start downloading them, send a batch with all the requests at once
-            Set<UTXOShard> utxoShardsToDownload = new HashSet<UTXOShard>();
-            for (Transaction tx : block.getTransactions()) {
-                for (TransactionInput input: tx.getInputs()) {
-                    UTXOShard shard = new UTXOShard(PrefixShardingPolicy.getKeyFor(input.getOutpoint()), block.getHash());
-                    utxoShardsToDownload.add(shard); // add() implies a contains(), avoid getting the same shard twice
-                }
-            }
-
-            // Wait for shard downloads to complete and verify the utxoMerkleRoot in the message
-            Map<ByteBuffer, UTXOShard> utxoShards = new HashMap<ByteBuffer, UTXOShard>();
-            try {
-                UTXOShardsMessage msg = downloaderPeer.getUTXOShards(utxoShardsToDownload).get();
-                msg.verifyMerkleRoot(block.getUtxoMerkleRoot());
-                for (UTXOShard shard: msg.getShards()) {
-                    utxoShards.put(shard.getKey(), shard);
-                }
-            } catch (InterruptedException e) {
-                throw new RuntimeException(e);
-            } catch (ExecutionException e) {
-                throw new RuntimeException(e);
             }
 
             // All shards have been downloaded, full verification of transactions can happen
@@ -305,11 +362,10 @@ public class DietBlockChain extends AbstractBlockChain {
                 // BIP30 document for more details on this: https://github.com/bitcoin/bips/blob/master/bip-0030.mediawiki
                 for (final Transaction tx : block.getTransactions()) {
                     final Set<VerifyFlag> verifyFlags = params.getTransactionVerificationFlags(block, tx, getVersionTally(), height);
-                    UTXOShardKey key = PrefixShardingPolicy.getKeyFor(tx);
                     // If we already have unspent outputs for this hash, we saw the tx already. Either the block is
                     // being added twice (bug) or the block is a BIP30 violator.
                     for (final TransactionOutput output: tx.getOutputs()) {
-                        if (utxoShards.get(key).getUTXO(output.getOutPointFor()) != null) {
+                        if (blockStore.getTransactionOutput(output.getParentTransactionHash(), output.getIndex()) != null) {
                             throw new VerificationException("Block failed BIP30 test!");
                         }
                         if (verifyFlags.contains(VerifyFlag.P2SH)) {// We already check non-BIP16 sigops in Block.verifyTransactions(true)
@@ -332,23 +388,24 @@ public class DietBlockChain extends AbstractBlockChain {
                 Coin valueIn = Coin.ZERO;
                 Coin valueOut = Coin.ZERO;
 
-                // Don't need to verify that the coinbase is a UTXO...
+                // Don't need to verify that the coinbase is a UTXO
                 if (!isCoinBase) {
                     // For each input, check it exists in a shard and remove it
                     for (TransactionInput input : tx.getInputs()) {
                         TransactionOutPoint outpoint = input.getOutpoint();
-                        UTXOShard utxoShard = utxoShards.get(PrefixShardingPolicy.getKeyFor(outpoint));
-                        UTXO prevOut = utxoShard.getUTXO(outpoint);
+                        UTXO prevOut = blockStore.getTransactionOutput(outpoint.getHash(), outpoint.getIndex());
 
-                        // If input not in shard (input never existed or already spent)
+                        // If input not in store (input never existed or already spent)
                         if (prevOut == null) {
                             throw new VerificationException("Attempted to spend a non-existent or already spent output!");
+                        }
+                        if (outpoint.getHash().equals(MainNetParams.get().getGenesisBlock().getHash())) {
+                            throw new VerificationException("Attempted to spend the genesis block output!");
                         }
                         // Coinbases can only be spent after a certain time (100 blocks in Bitcoin)
                         if (prevOut.isCoinbase() && (height - prevOut.getHeight() < params.getSpendableCoinbaseDepth())) {
                             throw new VerificationException("Tried to spend coinbase at depth " + (height - prevOut.getHeight()));
                         }
-                        // TODO: Check we're not spending the genesis transaction here. Bitcoin Core won't allow it.
                         valueIn = valueIn.add(prevOut.getValue());
                         if (verifyFlags.contains(VerifyFlag.P2SH)) {
                             if (prevOut.getScript().isPayToScriptHash())
@@ -357,10 +414,10 @@ public class DietBlockChain extends AbstractBlockChain {
                                 throw new VerificationException("Too many P2SH SigOps in block");
                         }
 
+                        // Schedule the script verification and remove the now spent UTXO
                         prevOutScripts.add(prevOut.getScript());
                         utxosSpent.add(prevOut);
-                        // Update shard by removing the spent UTXO
-                        utxoShard.removeUTXO(outpoint);
+                        blockStore.removeUnspentTransactionOutput(prevOut, height);
                     }
                 }
 
@@ -376,10 +433,7 @@ public class DietBlockChain extends AbstractBlockChain {
                             script,
                             getScriptAddress(script));
                     utxosCreated.add(newUtxo);
-
-                    TransactionOutPoint outpoint = new TransactionOutPoint(params, output);
-                    UTXOShard utxoShard = utxoShards.get(PrefixShardingPolicy.getKeyFor(tx));
-                    utxoShard.putUTXO(outpoint, newUtxo);
+                    blockStore.addUnspentTransactionOutput(newUtxo, height, block.getHash());
                 }
 
                 // Double check the values, transactions with zero output value are OK
@@ -409,34 +463,37 @@ public class DietBlockChain extends AbstractBlockChain {
 
             // Wait for script verification to finish
             for (Future<VerificationException> future : listScriptVerificationResults) {
-                VerificationException e;
+                VerificationException verifE;
                 try {
-                    e = future.get();
+                    verifE = future.get();
                 } catch (InterruptedException thrownE) {
                     throw new RuntimeException(thrownE); // Shouldn't happen
                 } catch (ExecutionException thrownE) {
                     log.error("Script.correctlySpends threw a non-normal exception: " + thrownE.getCause());
                     throw new VerificationException("Bug in Script.correctlySpends, likely script malformed in some new and interesting way.", thrownE);
                 }
-                if (e != null)
-                    throw e;
+                if (verifE != null)
+                    throw verifE;
             }
         } catch (VerificationException e) {
+            // FIXME DTC: proper exceptions
+            try { notSettingChainHead(); } catch (BlockStoreException e1) {}
             scriptVerificationExecutor.shutdownNow();
             throw new RuntimeException(e);
         } catch (BlockStoreException e) {
+            try { notSettingChainHead(); } catch (BlockStoreException e1) {}
             scriptVerificationExecutor.shutdownNow();
             throw new RuntimeException(e);
         }
 
-        // Let's not do that again
+        // Verifying once is enough
         if (sBlock != null) {
             sBlock.setFullyVerified(true);
         }
     }
 
-
     /**
+     * Code taken from FullPrunedBlockChain.
      * Get the {@link Script} from the script bytes or return Script of empty byte array.
      */
     private Script getScript(byte[] scriptBytes) {
@@ -448,6 +505,7 @@ public class DietBlockChain extends AbstractBlockChain {
     }
 
     /**
+     * Code taken from FullPrunedBlockChain.
      * Get the address from the {@link Script} if it exists otherwise return empty string "".
      *
      * @param script The script.
@@ -464,6 +522,9 @@ public class DietBlockChain extends AbstractBlockChain {
         return address;
     }
 
+    /**
+     * Code taken from FullPrunedBlockChain.
+     */
     private static class Verifier implements Callable<VerificationException> {
         final Transaction tx;
         final List<Script> prevOutScripts;

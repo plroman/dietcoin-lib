@@ -46,6 +46,7 @@ import java.io.*;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.*;
 
 import static com.google.common.base.Preconditions.*;
@@ -446,12 +447,20 @@ public class PeerGroup implements TransactionBroadcaster {
         /** Dietcoin specific */
         if (chain instanceof DietBlockChain) {
             final DietBlockChain chain2 = (DietBlockChain) chain;
-            addBlocksDownloadedEventListener(new BlocksDownloadedEventListener() {
+            // Only one thread is executing this declaration
+            final AtomicBoolean firstThread = new AtomicBoolean();
+            firstThread.set(true);
+
+            // FIXME DTC: better threading/thread choice
+            addBlocksDownloadedEventListener(Threading.USER_THREAD, new BlocksDownloadedEventListener() {
                 @Override
                 public void onBlocksDownloaded(Peer peer, Block block, FilteredBlock filteredBlock, int blocksLeft) {
+                    // Start the chain tip transaction verification once the entire chain is downloaded
                     if (blocksLeft == 0) {
-                        // Start the full verification of blocks once the entire chain is downloaded
-                        chain2.onChainDownloadComplete(peer);
+                        // What the hell? Somehow multiple thread are executing the callback, enforce single thread.
+                        if (firstThread.getAndSet(false)) {
+                            chain2.onChainDownloadComplete(peer);
+                        }
                     }
                 }
             });

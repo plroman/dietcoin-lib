@@ -17,6 +17,8 @@ import org.bitcoinj.core.ProtocolException;
 import org.bitcoinj.core.Sha256Hash;
 import org.bitcoinj.core.Utils;
 import org.bitcoinj.store.BlockStoreException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The structure and protocol messages for sharing partial Merkle tree to prove the inclusion of transactions
@@ -25,6 +27,10 @@ import org.bitcoinj.store.BlockStoreException;
  *  **/
 public class UTXOPartialMerkleTreeMessage extends PartialMerkleTree {
     public static final String NAME = "utxomtree";
+
+    private static final Logger log = LoggerFactory.getLogger(UTXOPartialMerkleTreeMessage.class);
+
+    private LevelDBShardedBlockStore store;
 
     /** Dummy constructor for the static methods */
     protected UTXOPartialMerkleTreeMessage() {
@@ -35,22 +41,45 @@ public class UTXOPartialMerkleTreeMessage extends PartialMerkleTree {
     /** Used when creating a tree to answer a getutxomtree query **/
     public UTXOPartialMerkleTreeMessage(NetworkParameters params, byte[] bits, List<Sha256Hash> hashes, int origTxCount) {
         super(params, bits, hashes, origTxCount);
+        store = null;
     }
 
     public UTXOPartialMerkleTreeMessage(NetworkParameters params, byte[] payloadBytes, int offset)
             throws ProtocolException {
         super(params, payloadBytes, offset);
+        store = null;
     }
 
     /** Used when receiving a message, works in pair with parse(). */
     public UTXOPartialMerkleTreeMessage(NetworkParameters params, byte[] payloadBytes) {
         super(params, payloadBytes, 0);
+        store = null;
     }
 
     @Override
     protected void parse() throws ProtocolException {
         super.parse();
     }
+
+    /** Used to update the database with a new Merkle tree when parsing a receiveng tree */
+    @Override
+    protected void storeNode(int height, int pos, Sha256Hash hash) {
+        if (store == null) {
+            return;
+        }
+        int heightTree = PrefixShardingPolicy.getKeyLengthInBit();
+        int index = (int) Math.pow(2, heightTree - height) + pos - 1;
+        try {
+            store.putMerkleNode(index, hash);
+        } catch (BlockStoreException e) {
+            log.error("Error storing a Merkle node in database " + e);
+        }
+    }
+
+    public void setStore(LevelDBShardedBlockStore store) {
+        this.store = store;
+    }
+
 
     // Helper class to update the tree, conveniently already written for another purpose
     protected class PairNode extends VersionedUTXOShardIndex {
