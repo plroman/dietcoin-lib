@@ -247,6 +247,16 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         super.abortDatabaseBatchWrite();
     }
 
+    protected byte[] getKey(KeyTypeExtended keytype) {
+        byte[] key = new byte[1];
+        key[0] = (byte) keytype.ordinal();
+        return key;
+    }
+
+    /**
+     * Database access for cached data added in Dietcoin
+     */
+
     public void readAndInitShardingPolicy() throws BlockStoreException {
         beginMethod("readAndInitShardingPolicy");
         try {
@@ -445,6 +455,163 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
     }
 
+    /**
+     * Inherited methods to access the UTXOs
+     */
+
+    @Override
+    public UTXO getTransactionOutput(Sha256Hash hash, long index) throws BlockStoreException {
+        beginMethod("getTransactionOutput");
+        try {
+            UTXOShardKey shardKey = PrefixShardingPolicy.getKeyFor(hash);
+            UTXOShard shard = getUTXOShard(shardKey);
+            if (shard == null || shard.getUtxosCount() == 0) {
+                return null;
+            }
+            TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), index, hash);
+            return shard.getUTXO(outpoint);
+        } finally {
+            endMethod("getTransactionOutput");
+        }
+    }
+
+    @Override
+    public void addUnspentTransactionOutput(UTXO utxo, int blockHeight, Sha256Hash blockHash) throws BlockStoreException {
+        beginMethod("addUnspentTransactionOutput");
+        try {
+            // Bloom filter of stored UTXOs, unrelated to filter for pubkeys, here it's for fast sync
+            bloom.add(utxo.getHash());
+
+            // Add the given UTXO to its shard or create a new shard for it if none is found
+            UTXOShardKey shardKey = PrefixShardingPolicy.getKeyFor(utxo.getHash());
+            UTXOShard shard = getUTXOShard(shardKey);
+            if (shard == null) {
+                shard = new UTXOShard(shardKey, getVerifiedChainHead().getHeader().getHash(), getVerifiedChainHead().getHeight());
+            } else {
+                // Remove the current version of the shard
+                removeUTXOShard(shard, blockHeight);
+            }
+            TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), utxo.getIndex(), utxo.getHash());
+            shard.putUTXO(outpoint, utxo);
+            shard.updateCreationDate(blockHash, blockHeight);
+            putUTXOShard(shard);
+
+            // Populate the index (address, UTXO)
+            if (utxo.getAddress() == null || utxo.getAddress().equals("")) {
+                return;
+            }
+            Address addr;
+            try {
+                addr = Address.fromBase58(params, utxo.getAddress());
+            } catch (AddressFormatException e) {
+                return;
+            }
+            ByteBuffer bb = ByteBuffer.allocate(Address.LENGTH + Sha256Hash.LENGTH + 4 + 1); // 57
+            bb.put((byte) KeyType.ADDRESS_HASHINDEX.ordinal());
+            bb.put(addr.getHash160());
+            bb.put(utxo.getHash().getBytes());
+            bb.putInt((int) utxo.getIndex());
+            byte[] value = new byte[0];
+            batchPut(bb.array(), value);
+        } finally {
+            endMethod("addUnspentTransactionOutput");
+        }
+    }
+
+    @Override
+    public void removeUnspentTransactionOutput(UTXO utxo, int blockHeight) throws BlockStoreException {
+        beginMethod("removeUnspentTransactionOutput");
+        try {
+            // Find the shard the given UTXO should belong to
+            UTXOShardKey shardKey = PrefixShardingPolicy.getKeyFor(utxo.getHash());
+            UTXOShard shard = getUTXOShard(shardKey);
+            if (shard == null) {
+                // Inexistent shard, nothing to remove
+                log.error("Trying to remove a non existing UTXO shard, shard key: " + shardKey);
+                return;
+            }
+            TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), utxo.getIndex(), utxo.getHash());
+            if (shard.getUTXO(outpoint) == null) {
+                // The UTXO is not in the set, nothing to remove
+                log.error("Trying to remove a non existing UTXO: " + utxo.getHash() + ":" + utxo.getIndex());
+                return;
+            }
+
+            // Remove the old shard, add the new shard with the given UTXO removed from it
+            removeUTXOShard(shard, blockHeight);
+            shard.removeUTXO(outpoint);
+            putUTXOShard(shard);
+
+            // Remove the UTXO from the index (adress, UTXO)
+            ByteBuffer bb = ByteBuffer.allocate(1 + Address.LENGTH + Sha256Hash.LENGTH + 4); // 57
+            Address addr;
+            byte[] hashBytes = null;
+            try {
+                String address = utxo.getAddress();
+                if (address == null || address.equals("")) {
+                    Script sc = utxo.getScript();
+                    addr = sc.getToAddress(params);
+                    hashBytes = addr.getHash160();
+                } else {
+                    addr = Address.fromBase58(params, utxo.getAddress());
+                    hashBytes = addr.getHash160();
+                }
+            } catch (AddressFormatException e) {
+                return;
+            } catch (ScriptException e) {
+                return;
+            }
+            bb.put((byte) KeyType.ADDRESS_HASHINDEX.ordinal());
+            bb.put(hashBytes);
+            bb.put(utxo.getHash().getBytes());
+            bb.putInt((int) utxo.getIndex());
+            batchDelete(bb.array());
+        } finally {
+            endMethod("removeUnspentTransactionOutput");
+        }
+    }
+
+    @Override
+    public boolean hasUnspentOutputs(Sha256Hash hash, int numOutputs) throws BlockStoreException {
+        // TODO DTC: numOutputs unused, same in super()
+        beginMethod("hasUnspentOutputs");
+        try {
+            hasCall++;
+            if (!bloom.wasAdded(hash)) {
+                hasFalse++;
+                return false;
+            }
+            // Get the shard that should contain the UTXOs from hash
+            UTXOShardKey shardKey = PrefixShardingPolicy.getKeyFor(hash);
+            UTXOShard shard = getUTXOShard(shardKey);
+            if (shard == null) {
+                hasFalse++;
+                return false;
+            }
+            // Bruteforce search, look at all the UTXOs in the shard
+            for (UTXO utxo : shard.getAllUTXOs()) {
+                if (hash.equals(utxo.getHash())) {
+                    hasTrue++;
+                    return true;
+                }
+            }
+            hasFalse++;
+            return false;
+        } finally {
+            endMethod("hasUnspentOutputs");
+        }
+    }
+
+    // Only kept here to make sure everything needed is implemented
+    @Override
+    public List<UTXO> getOpenTransactionOutputs(List<Address> addresses) throws UTXOProviderException {
+        return super.getOpenTransactionOutputs(addresses);
+    }
+
+    /**
+     * Inherited other methods
+     */
+
     @Override
     public void put(StoredBlock block) throws BlockStoreException {
         super.put(block);
@@ -457,11 +624,32 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         tryRemovePendingMerkleRootCommitment(storedBlock.getHeight(), storedBlock.getHeader().getHash());
     }
 
-    protected byte[] getKey(KeyTypeExtended keytype) {
-        byte[] key = new byte[1];
-        key[0] = (byte) keytype.ordinal();
-        return key;
+    @Override
+    public void setVerifiedChainHead(StoredBlock chainHead) throws BlockStoreException {
+        // Ignore when opening database and setting the genesis block as chainhead before the constructor is finished
+        if (chainHead.getHeight() == 0) {
+            super.setVerifiedChainHead(chainHead);
+            return;
+        }
+
+        beginMethod("setVerifiedChainHead");
+        try {
+            int heightLimit = chainHead.getHeight() - shardMaxAge;
+            removeOldVersionedUTXOShards(heightLimit);
+            removeOldVersionedMerkleNodes(heightLimit);
+            removeOldMerkleRootCommitments(heightLimit);
+
+            super.setVerifiedChainHead(chainHead);
+        } catch (DBException e) {
+            throw new BlockStoreException(e);
+        } finally {
+            endMethod("setVerifiedChainHead");
+        }
     }
+
+    /**
+     * UTXO shards methods
+     */
 
     public DatabaseKey getUTXOShardDbKey(UTXOShardKey shardKey) {
         byte[] dbKey = new byte[DB_KEY_LENGTH_UTXO_SHARD];
@@ -718,154 +906,9 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         storeShardsHistory();
     }
 
-    @Override
-    public UTXO getTransactionOutput(Sha256Hash hash, long index) throws BlockStoreException {
-        beginMethod("getTransactionOutput");
-        try {
-            UTXOShardKey shardKey = PrefixShardingPolicy.getKeyFor(hash);
-            UTXOShard shard = getUTXOShard(shardKey);
-            if (shard == null || shard.getUtxosCount() == 0) {
-                return null;
-            }
-            TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), index, hash);
-            return shard.getUTXO(outpoint);
-        } finally {
-            endMethod("getTransactionOutput");
-        }
-    }
-
-    @Override
-    public void addUnspentTransactionOutput(UTXO utxo, int blockHeight, Sha256Hash blockHash) throws BlockStoreException {
-        beginMethod("addUnspentTransactionOutput");
-        try {
-            // Bloom filter of stored UTXOs, unrelated to filter for pubkeys, here it's for fast sync
-            bloom.add(utxo.getHash());
-
-            // Add the given UTXO to its shard or create a new shard for it if none is found
-            UTXOShardKey shardKey = PrefixShardingPolicy.getKeyFor(utxo.getHash());
-            UTXOShard shard = getUTXOShard(shardKey);
-            if (shard == null) {
-                shard = new UTXOShard(shardKey, getVerifiedChainHead().getHeader().getHash(), getVerifiedChainHead().getHeight());
-            } else {
-                // Remove the current version of the shard
-                removeUTXOShard(shard, blockHeight);
-            }
-            TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), utxo.getIndex(), utxo.getHash());
-            shard.putUTXO(outpoint, utxo);
-            shard.updateCreationDate(blockHash, blockHeight);
-            putUTXOShard(shard);
-
-            // Populate the index (address, UTXO)
-            if (utxo.getAddress() == null || utxo.getAddress().equals("")) {
-                return;
-            }
-            Address addr;
-            try {
-                addr = Address.fromBase58(params, utxo.getAddress());
-            } catch (AddressFormatException e) {
-                return;
-            }
-            ByteBuffer bb = ByteBuffer.allocate(Address.LENGTH + Sha256Hash.LENGTH + 4 + 1); // 57
-            bb.put((byte) KeyType.ADDRESS_HASHINDEX.ordinal());
-            bb.put(addr.getHash160());
-            bb.put(utxo.getHash().getBytes());
-            bb.putInt((int) utxo.getIndex());
-            byte[] value = new byte[0];
-            batchPut(bb.array(), value);
-        } finally {
-            endMethod("addUnspentTransactionOutput");
-        }
-    }
-
-    @Override
-    public void removeUnspentTransactionOutput(UTXO utxo, int blockHeight) throws BlockStoreException {
-        beginMethod("removeUnspentTransactionOutput");
-        try {
-            // Find the shard the given UTXO should belong to
-            UTXOShardKey shardKey = PrefixShardingPolicy.getKeyFor(utxo.getHash());
-            UTXOShard shard = getUTXOShard(shardKey);
-            if (shard == null) {
-                // Inexistent shard, nothing to remove
-                log.error("Trying to remove a non existing UTXO shard, shard key: " + shardKey);
-                return;
-            }
-            TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), utxo.getIndex(), utxo.getHash());
-            if (shard.getUTXO(outpoint) == null) {
-                // The UTXO is not in the set, nothing to remove
-                log.error("Trying to remove a non existing UTXO: " + utxo.getHash() + ":" + utxo.getIndex());
-                return;
-            }
-
-            // Remove the old shard, add the new shard with the given UTXO removed from it
-            removeUTXOShard(shard, blockHeight);
-            shard.removeUTXO(outpoint);
-            putUTXOShard(shard);
-
-            // Remove the UTXO from the index (adress, UTXO)
-            ByteBuffer bb = ByteBuffer.allocate(1 + Address.LENGTH + Sha256Hash.LENGTH + 4); // 57
-            Address addr;
-            byte[] hashBytes = null;
-            try {
-                String address = utxo.getAddress();
-                if (address == null || address.equals("")) {
-                    Script sc = utxo.getScript();
-                    addr = sc.getToAddress(params);
-                    hashBytes = addr.getHash160();
-                } else {
-                    addr = Address.fromBase58(params, utxo.getAddress());
-                    hashBytes = addr.getHash160();
-                }
-            } catch (AddressFormatException e) {
-                return;
-            } catch (ScriptException e) {
-                return;
-            }
-            bb.put((byte) KeyType.ADDRESS_HASHINDEX.ordinal());
-            bb.put(hashBytes);
-            bb.put(utxo.getHash().getBytes());
-            bb.putInt((int) utxo.getIndex());
-            batchDelete(bb.array());
-        } finally {
-            endMethod("removeUnspentTransactionOutput");
-        }
-    }
-
-    @Override
-    public boolean hasUnspentOutputs(Sha256Hash hash, int numOutputs) throws BlockStoreException {
-        // TODO DTC: numOutputs unused, same in super()
-        beginMethod("hasUnspentOutputs");
-        try {
-            hasCall++;
-            if (!bloom.wasAdded(hash)) {
-                hasFalse++;
-                return false;
-            }
-            // Get the shard that should contain the UTXOs from hash
-            UTXOShardKey shardKey = PrefixShardingPolicy.getKeyFor(hash);
-            UTXOShard shard = getUTXOShard(shardKey);
-            if (shard == null) {
-                hasFalse++;
-                return false;
-            }
-            // Bruteforce search, look at all the UTXOs in the shard
-            for (UTXO utxo : shard.getAllUTXOs()) {
-                if (hash.equals(utxo.getHash())) {
-                    hasTrue++;
-                    return true;
-                }
-            }
-            hasFalse++;
-            return false;
-        } finally {
-            endMethod("hasUnspentOutputs");
-        }
-    }
-
-    // Only kept here to make sure everything needed is implemented
-    @Override
-    public List<UTXO> getOpenTransactionOutputs(List<Address> addresses) throws UTXOProviderException {
-        return super.getOpenTransactionOutputs(addresses);
-    }
+    /**
+     * UTXO Merkle tree methods
+     */
 
     /** Return the index of a shard in the UTXO Merkle tree **/
     public int getMerkleLeafIndex(UTXOShardKey shardKey) {
@@ -1045,6 +1088,10 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         UTXOPartialMerkleTreeMessage.updateTreeDatabase(this, chainHead.getHeight(), chainHead.getHeader().getHash());
     }
 
+    /**
+     * UTXO Merkle root commitments
+     */
+
     public Sha256Hash getMerkleRootCommitment(int blockHeight) {
         return merkleRootCommitments.get(blockHeight);
     }
@@ -1081,29 +1128,6 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
     }
 
-    @Override
-    public void setVerifiedChainHead(StoredBlock chainHead) throws BlockStoreException {
-        // Ignore when opening database and setting the genesis block as chainhead before the constructor is finished
-        if (chainHead.getHeight() == 0) {
-            super.setVerifiedChainHead(chainHead);
-            return;
-        }
-
-        beginMethod("setVerifiedChainHead");
-        try {
-            int heightLimit = chainHead.getHeight() - shardMaxAge;
-            removeOldVersionedUTXOShards(heightLimit);
-            removeOldVersionedMerkleNodes(heightLimit);
-            removeOldMerkleRootCommitments(heightLimit);
-
-            super.setVerifiedChainHead(chainHead);
-        } catch (DBException e) {
-            throw new BlockStoreException(e);
-        } finally {
-            endMethod("setVerifiedChainHead");
-        }
-    }
-
     /**
      * Debug method to display stats on runtime of each method and cache hit rates etc..
      * */
@@ -1129,6 +1153,10 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         String stats = db.getProperty("leveldb.stats");
         System.out.println(stats);
     }
+
+    /**
+     * Debug method to display various stats on the Dietcoin added data
+     */
 
     /**
      * Debug method to display the total UTXO set size and its hash when serialized.
@@ -1182,7 +1210,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     }
 
     /**
-     * Debug method to display the size and the hash of each UTXO shard, one line per shard
+     * Debug method to display the size and the hash of each UTXO shard, one line per shard.
      */
     public void dumpUTXOShardsStats(){
         try {
@@ -1200,7 +1228,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     }
 
     /**
-     * Debug method to display the size and the hash of each versioned UTXO shard, one line per shard
+     * Debug method to display the size, hash and deletion date of each versioned UTXO shard, one line per shard.
      */
     public void dumpVersionedUTXOShardsStats() {
         try {
@@ -1215,6 +1243,9 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
     }
 
+    /**
+     * Debug method to display the root, number of leaves and number of nodes in the UTXO Merkle tree.
+     */
     public void dumpMerkleTreeStats() {
         try {
             System.out.println("WARNING: parsing the UTXO Merkle tree...");
@@ -1243,6 +1274,10 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
     }
 
+    /**
+     * Debug method to display the number of versioned Merkle tree nodes,
+     * alongside the height of the first and last node.
+     */
     public void dumpVersionedMerkleTreeStats() {
         System.out.println("WARNING: parsing the versioned UTXO Merkle tree...");
         StringBuilder sb = new StringBuilder();
