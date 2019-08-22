@@ -15,7 +15,7 @@
 package org.bitcoinj.store;
 
 import org.bitcoinj.core.*;
-import static org.fusesource.leveldbjni.JniDBFactory.*;
+import static org.iq80.leveldb.impl.Iq80DBFactory.*;
 import org.iq80.leveldb.*;
 
 import javax.annotation.*;

@@ -16,7 +16,8 @@
 
 package org.bitcoinj.examples;
 
-import static org.fusesource.leveldbjni.JniDBFactory.*;
+import org.iq80.leveldb.*;
+import static org.iq80.leveldb.impl.Iq80DBFactory.*;
 
 import java.io.File;
 import java.io.IOException;

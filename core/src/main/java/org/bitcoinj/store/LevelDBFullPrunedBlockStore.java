@@ -48,7 +48,8 @@ import org.iq80.leveldb.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static org.fusesource.leveldbjni.JniDBFactory.*;
+import org.iq80.leveldb.*;
+import static org.iq80.leveldb.impl.Iq80DBFactory.*;
 
 import com.google.common.base.Stopwatch;
 import com.google.common.collect.Lists;
