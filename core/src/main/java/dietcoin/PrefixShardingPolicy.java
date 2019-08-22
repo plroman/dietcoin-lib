@@ -118,7 +118,10 @@ public class PrefixShardingPolicy {
         Set<UTXOShardKey> keys = new HashSet<UTXOShardKey>();
         for (Transaction tx : transactions) {
             for (TransactionInput input : tx.getInputs()) {
-                keys.add(PrefixShardingPolicy.getKeyFor(input.getOutpoint()));
+                if (!input.isCoinBase()) {
+                    // Coinbases have one input, stating it's a coinbase
+                    keys.add(PrefixShardingPolicy.getKeyFor(input.getOutpoint()));
+                }
             }
             // For the output(s)
             keys.add(PrefixShardingPolicy.getKeyFor(tx.getHash()));
