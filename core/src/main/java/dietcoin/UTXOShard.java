@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
@@ -36,6 +37,8 @@ public class UTXOShard extends Message {
     private Map<TransactionOutPoint, UTXO> utxos;
     private Sha256Hash hash;
     private boolean hashToDate;
+
+    private Map<TransactionOutPoint, byte[]> serializedItems;
 
 
     /** Used to create a shard query when sending/receiving it. */
@@ -71,7 +74,7 @@ public class UTXOShard extends Message {
     }
 
     @Override
-    protected void parse() throws ProtocolException {
+    protected void parse() {
         // Read a shard with its metadata (key, date) and data (UTXOs)
         // - 32B key of shard
         // - 32B block creation hash of shard
@@ -80,7 +83,7 @@ public class UTXOShard extends Message {
         //     - xB UTXO #1
         //     ...
         int initialCursor = cursor;
-        try {
+            serializedItems = new HashMap<TransactionOutPoint, byte[]>();
             key = UTXOShardKey.wrap(Utils.reverseBytes(readBytes(Sha256Hash.LENGTH)));
             creationBlockHash = readHash();
             creationBlockHeight = (int) readUint32();
@@ -101,12 +104,8 @@ public class UTXOShard extends Message {
                 putUTXO(outpoint, utxo);
 
             }
-            updateHash();
+            this.hash = Sha256Hash.ZERO_HASH;
             length = cursor - initialCursor;
-        } catch (IOException e) {
-            log.error("Error deserializing a UTXO shard: {}", e.getMessage());
-            throw new ProtocolException(e);
-        }
     }
 
     /** Used to create an empty shard to fill later. */
@@ -119,16 +118,16 @@ public class UTXOShard extends Message {
         this.creationBlockHash = creationBlockHash;
         this.creationBlockHeight = creationBlockHeight;
         this.utxos = new TreeMap<TransactionOutPoint, UTXO>(utxos);
+        this.hash = Sha256Hash.ZERO_HASH;
         this.hashToDate = false;
-        try {
-            updateHash();
-        } catch (IOException e) {
-            log.error("Error computing shard hash of key " + getKey().getBytes() + ": ", e);
-        }
+        this.serializedItems = new HashMap<TransactionOutPoint, byte[]>();
     }
 
     /** Used for database serializing, works in pair with serializeToStream(). */
     public UTXOShard(NetworkParameters params, InputStream in) throws IOException {
+        this.hashToDate = false;
+        this.serializedItems = new HashMap<TransactionOutPoint, byte[]>();
+
         byte[] hashBytes = new byte[Sha256Hash.LENGTH];
         if (in.read(hashBytes) != Sha256Hash.LENGTH)
             throw new EOFException();
@@ -160,12 +159,6 @@ public class UTXOShard extends Message {
             UTXO utxo = new UTXO(in);
             this.utxos.put(outpoint, utxo);
         }
-
-        // Optional: check consistency of the shard wrt its hash
-        // Sha256Hash builtHash = computeHash();
-        // if (!this.hash.equals(builtHash)) {
-        //     throw new IOException("Inconsistent state, the read shard hash is different from the built shard hash.");
-        // }
     }
 
     public void serializeToStream(OutputStream out) throws IOException {
@@ -180,10 +173,30 @@ public class UTXOShard extends Message {
         Utils.uint32ToByteStreamLE(creationBlockHeight, out);
         Utils.uint32ToByteStreamLE(utxos.size(), out);
         for (TransactionOutPoint outpoint : utxos.keySet()) {
-            UTXO utxo = utxos.get(outpoint);
-            outpoint.serializeToStream(out);
-            utxo.serializeToStream(out);
+            byte[] itemBytes = serializedItems.get(outpoint);
+            if (itemBytes == null) {
+                // Store the serialization of an immutable pair (outpoint, utxo) to avoid having to recompute it
+                UTXO utxo = utxos.get(outpoint);
+
+                ByteArrayOutputStream localOut = new ByteArrayOutputStream();
+                outpoint.serializeToStream(localOut);
+                utxo.serializeToStream(localOut);
+
+                itemBytes = localOut.toByteArray();
+                serializedItems.put(outpoint, itemBytes);
+            }
+            out.write(itemBytes);
         }
+    }
+
+
+    public Sha256Hash getHash() {
+        try {
+            updateHash();
+        } catch (IOException e) {
+            log.error("Error computing shard hash of key " + getKey().getBytes() + ": ", e);
+        }
+        return hash;
     }
 
     /** Computes the shard hash only when needed. */
@@ -274,11 +287,11 @@ public class UTXOShard extends Message {
     }
 
     public UTXO removeUTXO(TransactionOutPoint outpoint) {
-        hashToDate = false;
-        return utxos.remove(outpoint);
-    }
-
-    public Sha256Hash getHash() {
-        return hash;
+        UTXO utxo = utxos.remove(outpoint);
+        if (utxo != null) {
+            hashToDate = false;
+            serializedItems.remove(outpoint);
+        }
+        return utxo;
     }
 }
