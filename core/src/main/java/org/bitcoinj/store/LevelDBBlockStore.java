@@ -15,7 +15,7 @@
 package org.bitcoinj.store;
 
 import org.bitcoinj.core.*;
-import org.fusesource.leveldbjni.*;
+import static org.fusesource.leveldbjni.JniDBFactory.*;
 import org.iq80.leveldb.*;
 
 import javax.annotation.*;
@@ -38,7 +38,7 @@ public class LevelDBBlockStore implements BlockStore {
 
     /** Creates a LevelDB SPV block store using the JNI/C++ version of LevelDB. */
     public LevelDBBlockStore(Context context, File directory) throws BlockStoreException {
-        this(context, directory, JniDBFactory.factory);
+        this(context, directory, factory);
     }
 
     /** Creates a LevelDB SPV block store using the given factory, which is useful if you want a pure Java version. */
@@ -132,7 +132,7 @@ public class LevelDBBlockStore implements BlockStore {
     }
 
     public synchronized void destroy() throws IOException {
-        JniDBFactory.factory.destroy(path, new Options());
+        factory.destroy(path, new Options());
     }
 
     @Override
