@@ -140,7 +140,7 @@ public class UTXOPartialMerkleTreeMessage extends PartialMerkleTree {
             // Update node's value and version its old value if there is one
             Sha256Hash oldValue = store.getMerkleNode(node.getIndex());
             if (oldValue != null) {
-                store.versionedMerkleNodes.put(new VersionedMerkleTreeNodeIndex(blockHeight, node.getIndex()), oldValue);
+                store.putVersionedMerkleNode(new VersionedMerkleTreeNodeIndex(blockHeight, node.getIndex()), oldValue);
                 store.removeMerkleNode(node.getIndex());
             }
             store.putMerkleNode(node.getIndex(), newValue);

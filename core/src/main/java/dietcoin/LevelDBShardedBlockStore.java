@@ -68,16 +68,16 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
 
     private static final Logger log = LoggerFactory.getLogger(LevelDBShardedBlockStore.class);
 
-    // Versioning for shards, keep shards deleted in the last few blocks for cache and to send to diet nodes
-    protected int shardMaxAge;
+    // Versioning for shards/MTree nodes/committed MRoots, keep the deleted ones from the last X blocks to send to diet nodes
+    protected int versioningMaxAge;
 
-    // LRU Cache for getUTXOShard
+    // LRU cache for getUTXOShard()
     protected LRUCache<UTXOShard> utxoShardCache;
     // Additional cache to cope with case when transactions are rolled back, e.g., when block fails to verify.
     protected Map<DatabaseKey, UTXOShard> utxoShardUncommittedCache;
     protected Set<DatabaseKey> utxoShardUncommittedDeletedCache;
 
-    // Cache for modified Merkle tree nodes in between two batch commits (e.g., during block verification)
+    // LRU cache for getMerkleNode() and caches to complement leveldb batches
     protected LRUCache<Sha256Hash> merkleNodeCache;
     protected Map<DatabaseKey, Sha256Hash> merkleNodeUncommittedCache;
     protected Set<DatabaseKey> merkleNodeUncommittedDeletedCache;
@@ -93,15 +93,15 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected Map<Sha256Hash, Sha256Hash> merkleRootCommitmentsPending;
 
 
-    public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, int shardMaxAge) {
+    public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, int versioningMaxAge) {
         super(params, filename, blockCount);
-        this.shardMaxAge = shardMaxAge;
+        setVersioningMaxAge(versioningMaxAge);
     }
 
-    public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, int shardMaxAge, long leveldbReadCache,
+    public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, int versioningMaxAge, long leveldbReadCache,
             int leveldbWriteCache, int openOutCache, boolean instrument, int exitBlock) {
         super(params, filename, blockCount, leveldbReadCache, leveldbWriteCache, openOutCache, instrument, exitBlock);
-        this.shardMaxAge = shardMaxAge;
+        setVersioningMaxAge(versioningMaxAge);
     }
 
     @Override
@@ -251,6 +251,11 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         byte[] key = new byte[1];
         key[0] = (byte) keytype.ordinal();
         return key;
+    }
+
+    /** To speed up the replayer bootstrap, it can be set to 0 at first and then take a better value */
+    public void setVersioningMaxAge(int versioningMaxAge) {
+        this.versioningMaxAge = versioningMaxAge;
     }
 
     /**
@@ -634,11 +639,12 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
 
         beginMethod("setVerifiedChainHead");
         try {
-            int heightLimit = chainHead.getHeight() - shardMaxAge;
-            removeOldVersionedUTXOShards(heightLimit);
-            removeOldVersionedMerkleNodes(heightLimit);
-            removeOldMerkleRootCommitments(heightLimit);
-
+            if (versioningMaxAge > 0) {
+                int heightLimit = chainHead.getHeight() - versioningMaxAge;
+                removeOldVersionedUTXOShards(heightLimit);
+                removeOldVersionedMerkleNodes(heightLimit);
+                removeOldMerkleRootCommitments(heightLimit);
+            }
             super.setVerifiedChainHead(chainHead);
         } catch (DBException e) {
             throw new BlockStoreException(e);
@@ -754,6 +760,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     public UTXOShard getVersionedUTXOShard(UTXOShardKey shardKey, int deletionHeight) throws BlockStoreException {
         beginMethod("getVersionedUTXOShard");
         try {
+            if (versioningMaxAge < 1) return null;
             DatabaseKey dbKey = getVersionedUTXOShardDbKey(shardKey, deletionHeight);
             byte[] inbytes = batchGet(dbKey.getBytes());
             if (inbytes == null) {
@@ -775,8 +782,9 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     }
 
     public void putVersionedUTXOShard(UTXOShard shard, int deletionHeight) throws BlockStoreException {
-        beginMethod("addVersionedUTXOShard");
+        beginMethod("putVersionedUTXOShard");
         try {
+            if (versioningMaxAge < 1) return;
             DatabaseKey dbKey = getVersionedUTXOShardDbKey(shard.getKey(), deletionHeight);
             if (getVersionedUTXOShard(shard.getKey(), deletionHeight) != null) {
                 // Don't overwrite an already versioned shard for this block (the shard would be incomplete)
@@ -793,13 +801,14 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             // Make it easily findable when cleaning up old shards
             versionedShards.add(new VersionedUTXOShardIndex(deletionHeight, shard.getKey()));
         } finally {
-            endMethod("addVersionedUTXOShard");
+            endMethod("putVersionedUTXOShard");
         }
     }
 
     public void removeVersionedUTXOShard(UTXOShardKey shardKey, int deletionHeight) throws BlockStoreException {
         beginMethod("removeVersionedUTXOShard");
         try {
+            if (versioningMaxAge < 1) return;
             DatabaseKey dbKey = getVersionedUTXOShardDbKey(shardKey, deletionHeight);
             batchDelete(dbKey.getBytes());
         } finally {
@@ -852,7 +861,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     public UTXOShard getMostFittingShard(UTXOShardKey shardKey, Sha256Hash queryDate) throws BlockStoreException {
         beginMethod("getMostFittingShard");
         try {
-            if (shardMaxAge == 0) {
+            if (versioningMaxAge < 1) {
                 // We don't store versioned data and it's best to make the weakest assumption on
                 // what is stored in cache if their is no versioned data
                 return null;
@@ -1021,7 +1030,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     public Sha256Hash getMostFittingMerkleNode(int index, Sha256Hash queryDate) throws BlockStoreException {
         beginMethod("getMostFittingMerkleNode");
         try {
-            if (shardMaxAge == 0) {
+            if (versioningMaxAge < 1) {
                 // We don't store versioned data and it's best to make the weakest assumption on
                 // what is stored in cache if there is no versioned data
                 return null;
@@ -1040,9 +1049,15 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             }
             int queryHeight = get(queryDate).getHeight();
 
-            if (queryHeight < getChainHeadHeight() - shardMaxAge) {
+            if (queryHeight < getChainHeadHeight() - versioningMaxAge) {
                 // Asking for a too old node, merkle node creation date are not stored
                 // so it's better to be conservative here
+                return null;
+            }
+
+            // No need to parse the old versions if there is no current one
+            Sha256Hash recentValue = getMerkleNode(index);
+            if (recentValue == null) {
                 return null;
             }
 
@@ -1055,7 +1070,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             }
 
             // Must be the most recent node
-            return getMerkleNode(index);
+            return recentValue;
         } catch (UTXOProviderException e) {
             throw new BlockStoreException(e);
         } finally {
@@ -1063,9 +1078,14 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
     }
 
-    /** Only for public access **/
-    public Sha256Hash getVersionedMerkleNode(VersionedMerkleTreeNodeIndex index) throws BlockStoreException {
+    public Sha256Hash getVersionedMerkleNode(VersionedMerkleTreeNodeIndex index) {
+        if (versioningMaxAge < 1) return null;
         return versionedMerkleNodes.get(index);
+    }
+
+    public Sha256Hash putVersionedMerkleNode(VersionedMerkleTreeNodeIndex index, Sha256Hash hash) {
+        if (versioningMaxAge < 1) return null;
+        return versionedMerkleNodes.put(index, hash);
     }
 
     /** Remove merkle nodes that passed the age limit and update the stored list of versioned Merkle nodes */
