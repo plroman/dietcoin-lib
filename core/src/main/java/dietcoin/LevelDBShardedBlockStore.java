@@ -645,6 +645,10 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                 removeOldVersionedMerkleNodes(heightLimit);
                 removeOldMerkleRootCommitments(heightLimit);
             }
+            // Still need to store something, even if it's an empty list, to not raise an exception when reading it during initialization
+            storeShardsHistory();
+            storeVersionedMerkleNodes();
+            storeMerkleRootCommitments();
             super.setVerifiedChainHead(chainHead);
         } catch (DBException e) {
             throw new BlockStoreException(e);
@@ -912,7 +916,6 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             removeVersionedUTXOShard(vShard);
             versionedShards.remove(vShard);
         }
-        storeShardsHistory();
     }
 
     /**
@@ -1101,7 +1104,6 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         for (VersionedMerkleTreeNodeIndex node : nodesToDelete) {
             versionedMerkleNodes.remove(node);
         }
-        storeVersionedMerkleNodes();
     }
 
     public void updateMerkleTree(StoredBlock chainHead) throws BlockStoreException {
@@ -1133,7 +1135,6 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         for (int item : itemsToDelete) {
             merkleRootCommitments.remove(item);
         }
-        storeMerkleRootCommitments();
     }
 
     /** Commitments are extracted from blocks asap and can only be committed once we know the block height */
