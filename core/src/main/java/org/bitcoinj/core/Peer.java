@@ -991,7 +991,7 @@ public class Peer extends PeerSocketHandler {
                         log.warn(e.getMessage());
                     }
                 }
-                log.info("{}: Received getdata with {} items unknown, remote server replied with {} items found.",
+                log.debug("{}: Received getdata with {} items unknown, remote server replied with {} items found.",
                         itemsNotFound.size(), foundItems.size());
 
                 // Well, sometimes you're just unlucky
@@ -1604,7 +1604,7 @@ public class Peer extends PeerSocketHandler {
     // ListenableFuture<Block> in this context. Note that sendSingleGetData() is also used for Transactions.
     public ListenableFuture<Block> getBlock(Sha256Hash blockHash) {
         // This does not need to be locked.
-        log.info("Request to fetch block {}", blockHash);
+        log.debug("Request to fetch block {}", blockHash);
         GetDataMessage getdata = new GetDataMessage(params);
         getdata.addBlock(blockHash);
         return sendSingleGetData(getdata);
