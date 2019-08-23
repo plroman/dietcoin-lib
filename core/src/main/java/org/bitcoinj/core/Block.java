@@ -480,12 +480,16 @@ public class Block extends Message {
         block.hash = getHash();
     }
 
+    @Override
+    public String toString() {
+        return "block: " + getHashAsString();
+    }
+
     /**
      * Returns a multi-line string containing a description of the contents of
      * the block. Use for debugging purposes only.
      */
-    @Override
-    public String toString() {
+    public String toStringLong() {
         StringBuilder s = new StringBuilder();
         s.append(" block: \n");
         s.append("   hash: ").append(getHashAsString()).append('\n');
