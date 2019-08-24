@@ -66,6 +66,9 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected static final int DB_KEY_LENGTH_UTXO_MERKLE_TREE = 1 + 4; // enum ordinal + index
     protected static final int DB_KEY_LENGTH_UTXO_MERKLE_ROOT = 1 + Sha256Hash.LENGTH; // enum ordinal + root hash
 
+    // Max cache size for the Merkle tree, it stores the top X layers (e.g., X = 15 => 1 MiB of cache)
+    private static final int MERKLE_NODES_MAX_CACHE_SIZE = (int) Math.pow(2, 15) - 1;
+
     private static final Logger log = LoggerFactory.getLogger(LevelDBShardedBlockStore.class);
 
     // Versioning for shards/MTree nodes/committed MRoots, keep the deleted ones from the last X blocks to send to diet nodes
@@ -77,10 +80,11 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected Map<DatabaseKey, UTXOShard> utxoShardUncommittedCache;
     protected Set<DatabaseKey> utxoShardUncommittedDeletedCache;
 
-    // LRU cache for getMerkleNode() and caches to complement leveldb batches
-    protected LRUCache<Sha256Hash> merkleNodeCache;
-    protected Map<DatabaseKey, Sha256Hash> merkleNodeUncommittedCache;
-    protected Set<DatabaseKey> merkleNodeUncommittedDeletedCache;
+    // Cache for the top of the MTree (i.e., the most modified nodes) and caches to complement leveldb batches
+    protected int merkleNodesCacheSize;
+    protected Map<Integer, Sha256Hash> merkleNodeCache;
+    protected Map<Integer, Sha256Hash> merkleNodeUncommittedCache;
+    protected Set<Integer> merkleNodeUncommittedDeletedCache;
 
     // Ordered queue of versioned shards (dbKey, deletion height), oldest shard first
     protected Deque<VersionedUTXOShardIndex> versionedShards;
@@ -123,6 +127,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         super.createNewStore(params);
         versionedShards = new LinkedList<VersionedUTXOShardIndex>();
         versionedMerkleNodes = new LinkedHashMap<VersionedMerkleTreeNodeIndex, Sha256Hash>();
+        merkleNodesCacheSize = 0;
+        merkleNodeCache = null;
         merkleRootCommitments = new LinkedHashMap<Integer, Sha256Hash>();
         merkleRootCommitmentsPending = new HashMap<Sha256Hash, Sha256Hash>();
     }
@@ -131,7 +137,6 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected void openDB() {
         super.openDB();
         utxoShardCache = new LRUCache<UTXOShard>(openOutCache, 0.75f);
-        merkleNodeCache = new LRUCache<Sha256Hash>(openOutCache, 0.75f);
         // Disable the legacy UTXO cache or force it to produce exceptions
         utxoCache = null;
     }
@@ -149,7 +154,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     public void resetStore() {
         super.resetStore();
         utxoShardCache = new LRUCache<UTXOShard>(openOutCache, 0.75f);
-        merkleNodeCache = new LRUCache<Sha256Hash>(openOutCache, 0.75f);
+        resetMerkleNodesCaches(merkleNodesCacheSize);
         // Disable the legacy UTXO cache or force it to produce exceptions
         utxoCache = null;
     }
@@ -171,8 +176,8 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         try {
             utxoShardUncommittedCache = new HashMap<DatabaseKey, UTXOShard>();
             utxoShardUncommittedDeletedCache = new HashSet<DatabaseKey>();
-            merkleNodeUncommittedCache = new HashMap<DatabaseKey, Sha256Hash>();
-            merkleNodeUncommittedDeletedCache = new HashSet<DatabaseKey>();
+            merkleNodeUncommittedCache = new HashMap<Integer, Sha256Hash>();
+            merkleNodeUncommittedDeletedCache = new HashSet<Integer>();
             // Disable the legacy UTXO cache or force it to produce exceptions
             utxoUncommittedCache = null;
             utxoUncommittedDeletedCache = null;
@@ -205,11 +210,11 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             utxoShardUncommittedDeletedCache = null;
 
             // Flush uncommitted merkle nodes into the main cache
-            for (Map.Entry<DatabaseKey, Sha256Hash> entry : merkleNodeUncommittedCache.entrySet()) {
+            for (Map.Entry<Integer, Sha256Hash> entry : merkleNodeUncommittedCache.entrySet()) {
                 merkleNodeCache.put(entry.getKey(), entry.getValue());
             }
             merkleNodeUncommittedCache = null;
-            for (DatabaseKey entry : merkleNodeUncommittedDeletedCache) {
+            for (Integer entry : merkleNodeUncommittedDeletedCache) {
                 merkleNodeCache.remove(entry);
             }
             merkleNodeUncommittedDeletedCache = null;
@@ -247,6 +252,14 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         super.abortDatabaseBatchWrite();
     }
 
+    protected void resetMerkleNodesCaches(int cacheSize) {
+        if (cacheSize > MERKLE_NODES_MAX_CACHE_SIZE) {
+            cacheSize = MERKLE_NODES_MAX_CACHE_SIZE;
+        }
+        merkleNodesCacheSize = cacheSize;
+        merkleNodeCache = new HashMap<Integer, Sha256Hash>(merkleNodesCacheSize);
+    }
+
     protected byte[] getKey(KeyTypeExtended keytype) {
         byte[] key = new byte[1];
         key[0] = (byte) keytype.ordinal();
@@ -268,6 +281,9 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             byte[] policyBytes = batchGet(getKey(KeyTypeExtended.UTXO_SHARDING_POLICY));
             ByteArrayInputStream bis = new ByteArrayInputStream(policyBytes);
             PrefixShardingPolicy.deserializeFromStream(bis);
+
+            // Create the Merkle nodes cache
+            resetMerkleNodesCaches((int) Math.pow(2, PrefixShardingPolicy.getKeyLengthInBit() + 1) - 1);
         } catch (IOException e) {
             throw new BlockStoreException("Error loading sharding policy from database: " + e);
         } finally {
@@ -278,12 +294,15 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     public void setShardingPolicy(int keyLengthInBits) throws BlockStoreException {
         PrefixShardingPolicy.setKeyLengthInBit(keyLengthInBits);
 
-        // Store the sharding policy
         beginMethod("setShardingPolicy");
         try {
+            // Store the sharding policy
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             PrefixShardingPolicy.serializeToStream(bos);
             batchPut(getKey(KeyTypeExtended.UTXO_SHARDING_POLICY), bos.toByteArray());
+
+            // Reset the Merkle nodes cache whith its new size
+            resetMerkleNodesCaches((int) Math.pow(2, PrefixShardingPolicy.getKeyLengthInBit() + 1) - 1);
         } catch (IOException e) {
             throw new BlockStoreException("Error storing sharding policy to database: " + e);
         } finally {
@@ -949,30 +968,32 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         beginMethod("getMerkleNode");
         try {
             Sha256Hash result = null;
-            DatabaseKey dbKey = getMerkleNodeDbKey(index);
 
-            if (autoCommit) {
-                result = merkleNodeCache.get(dbKey);
-            } else {
-                // Check if we have an uncommitted delete.
-                if (merkleNodeUncommittedDeletedCache.contains(dbKey)) {
+            if (index < merkleNodesCacheSize) {
+                if (autoCommit) {
+                    result = merkleNodeCache.get(index);
+                } else {
+                    // Check if we have an uncommitted delete.
+                    if (merkleNodeUncommittedDeletedCache.contains(index)) {
+                        hit++;
+                        return result;
+                    }
+                    // Check if we have an uncommitted entry
+                    result = merkleNodeUncommittedCache.get(index);
+                    if (result == null) {
+                        // And lastly above check if we have a committed cached entry
+                        result = merkleNodeCache.get(index);
+                    }
+                }
+                if (result != null) {
                     hit++;
                     return result;
                 }
-                // Check if we have an uncommitted entry
-                result = merkleNodeUncommittedCache.get(dbKey);
-                if (result == null) {
-                    // And lastly above check if we have a committed cached entry
-                    result = merkleNodeCache.get(dbKey);
-                }
+                miss++;
             }
-            if (result != null) {
-                hit++;
-                return result;
-            }
-            miss++;
 
-            // No luck from the cache, ask the db
+            // Not found in cache
+            DatabaseKey dbKey = getMerkleNodeDbKey(index);
             byte[] inbytes = batchGet(dbKey.getBytes());
             if (inbytes == null) {
                 return null;
@@ -994,11 +1015,13 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         try {
             DatabaseKey dbKey = getMerkleNodeDbKey(index);
             batchPut(dbKey.getBytes(), value.getBytes());
-            if (autoCommit) {
-                merkleNodeCache.put(dbKey, value);
-            } else {
-                merkleNodeUncommittedCache.put(dbKey, value);
-                merkleNodeUncommittedDeletedCache.remove(dbKey);
+            if (index < merkleNodesCacheSize) {
+                if (autoCommit) {
+                    merkleNodeCache.put(index, value);
+                } else {
+                    merkleNodeUncommittedCache.put(index, value);
+                    merkleNodeUncommittedDeletedCache.remove(index);
+                }
             }
         } finally {
             endMethod("putMerkleNode");
@@ -1008,14 +1031,15 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     public void removeMerkleNode(int index) throws BlockStoreException {
         beginMethod("removeMerkleNode");
         try {
-            DatabaseKey dbKey = getMerkleNodeDbKey(index);
-
-            if (autoCommit) {
-                merkleNodeCache.remove(dbKey);
-            } else {
-                merkleNodeUncommittedDeletedCache.add(dbKey);
-                merkleNodeUncommittedCache.remove(dbKey);
+            if (index < merkleNodesCacheSize) {
+                if (autoCommit) {
+                    merkleNodeCache.remove(index);
+                } else {
+                    merkleNodeUncommittedDeletedCache.add(index);
+                    merkleNodeUncommittedCache.remove(index);
+                }
             }
+            DatabaseKey dbKey = getMerkleNodeDbKey(index);
             batchDelete(dbKey.getBytes());
         } finally {
             endMethod("removeMerkleNode");
