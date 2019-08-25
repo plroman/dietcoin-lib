@@ -186,10 +186,6 @@ public class PrefixShardingPolicy {
     }
 
     public static void deserializeFromStream(InputStream in) throws IOException {
-        byte[] keyLengthBytes = new byte[4];
-        if (in.read(keyLengthBytes) != 4)
-            throw new EOFException();
-        int keyLengthInt = (int) Utils.readUint32(keyLengthBytes, 0);
-        setKeyLengthInBit(keyLengthInt);
+        setKeyLengthInBit(Utils.readUint32FromByteStreamLE(in));
     }
 }

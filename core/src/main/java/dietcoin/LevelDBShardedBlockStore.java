@@ -58,13 +58,13 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected enum KeyTypeExtended {
         CREATED, CHAIN_HEAD_SETTING, VERIFIED_CHAIN_HEAD_SETTING, VERSION_SETTING, HEADERS_ALL, UNDOABLEBLOCKS_ALL, HEIGHT_UNDOABLEBLOCKS, OPENOUT_ALL, ADDRESS_HASHINDEX,
         /** Dietcoin specific */
-        UTXO_SHARDING_POLICY, UTXO_SHARDS_CURRENT, UTXO_SHARDS_VERSIONED, UTXO_SHARDS_HISTORY, UTXO_MERKLE_TREE_CURRENT, UTXO_MERKLE_TREE_VERSIONED, UTXO_MERKLE_ROOT_COMMITMENTS, UTXO_MERKLE_ROOT_PENDING_COMMITMENTS
+        UTXO_SHARDING_POLICY, UTXO_SHARDS_CURRENT, UTXO_SHARDS_VERSIONED, UTXO_SHARDS_HISTORY, UTXO_MERKLE_TREE_CURRENT,
+        UTXO_MERKLE_TREE_VERSIONED, UTXO_MERKLE_ROOT_COMMITMENTS, UTXO_MERKLE_ROOT_PENDING_COMMITMENTS, HEIGHT_OLDEST_MERKLE_ROOT_COMMITMENT
     }
 
-    protected static final int DB_KEY_LENGTH_UTXO_SHARD = 1 + Sha256Hash.LENGTH; // enum ordinal + shard key
     protected static final int DB_KEY_LENGTH_UTXO_SHARD_VERSIONED = 1 + Sha256Hash.LENGTH + 4; // enum ordinal + shard key + deletion height
-    protected static final int DB_KEY_LENGTH_UTXO_MERKLE_TREE = 1 + 4; // enum ordinal + index
-    protected static final int DB_KEY_LENGTH_UTXO_MERKLE_ROOT = 1 + Sha256Hash.LENGTH; // enum ordinal + root hash
+    protected static final int DB_KEY_LENGTH_SINGLE_INT = 1 + 4;
+    protected static final int DB_KEY_LENGTH_SINGLE_HASH = 1 + Sha256Hash.LENGTH;
 
     // Max cache size for the Merkle tree, it stores the top X layers (e.g., X = 15 => 1 MiB of cache)
     private static final int MERKLE_NODES_MAX_CACHE_SIZE = (int) Math.pow(2, 15) - 1;
@@ -85,16 +85,12 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     protected Map<Integer, Sha256Hash> merkleNodeCache;
     protected Map<Integer, Sha256Hash> merkleNodeUncommittedCache;
     protected Set<Integer> merkleNodeUncommittedDeletedCache;
+    protected int heightOldestMerkleRootCommitment;
 
     // Ordered queue of versioned shards (dbKey, deletion height), oldest shard first
     protected Deque<VersionedUTXOShardIndex> versionedShards;
     // Ordered queue of versioned Merkle nodes with efficient get(), oldest node first
     protected LinkedHashMap<VersionedMerkleTreeNodeIndex, Sha256Hash> versionedMerkleNodes;
-
-    // Ordered queue of Merkle roots with efficient get(), oldest item first
-    protected LinkedHashMap<Integer, Sha256Hash> merkleRootCommitments;
-    // Put the commitments in pending until we know the block height
-    protected Map<Sha256Hash, Sha256Hash> merkleRootCommitmentsPending;
 
 
     public LevelDBShardedBlockStore(NetworkParameters params, String filename, int blockCount, int versioningMaxAge) {
@@ -129,13 +125,17 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         versionedMerkleNodes = new LinkedHashMap<VersionedMerkleTreeNodeIndex, Sha256Hash>();
         merkleNodesCacheSize = 0;
         merkleNodeCache = null;
-        merkleRootCommitments = new LinkedHashMap<Integer, Sha256Hash>();
-        merkleRootCommitmentsPending = new HashMap<Sha256Hash, Sha256Hash>();
+        heightOldestMerkleRootCommitment = Integer.MAX_VALUE;
     }
 
     @Override
     protected void openDB() {
         super.openDB();
+        try {
+            storeHeightOldestMerkleRootCommitment();
+        } catch (BlockStoreException e) {
+            log.error("Error while storing the height of the oldest Merkle root commitment: ", e);
+        }
         utxoShardCache = new LRUCache<UTXOShard>(openOutCache, 0.75f);
         // Disable the legacy UTXO cache or force it to produce exceptions
         utxoCache = null;
@@ -147,7 +147,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         readAndInitShardingPolicy();
         readAndInitShardsHistory();
         readAndInitVersionedMerkleNodes();
-        readAndInitMerkleRootCommitments();
+        heightOldestMerkleRootCommitment = readHeightOldestMerkleRootCommitment();
     }
 
     @Override
@@ -395,90 +395,6 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
         }
     }
 
-    public void readAndInitMerkleRootCommitments() throws BlockStoreException {
-        beginMethod("readAndInitMerkleRootCommitments");
-        try {
-            byte[] dbBytes = batchGet(getKey(KeyTypeExtended.UTXO_MERKLE_ROOT_COMMITMENTS));
-            ByteArrayInputStream bis = new ByteArrayInputStream(dbBytes);
-
-            byte[] sizeBytes = new byte[4];
-            if (bis.read(sizeBytes) != 4)
-                throw new EOFException();
-            int size = (int) Utils.readUint32(sizeBytes, 0);
-
-            this.merkleRootCommitments = new LinkedHashMap<Integer, Sha256Hash>();
-            for (int i = 0; i < size; i++) {
-                byte[] heightBytes = new byte[4];
-                if (bis.read(heightBytes) != 4)
-                    throw new EOFException();
-                int blockHeight = (int) Utils.readUint32(heightBytes, 0);
-
-                byte[] rootBytes = new byte[Sha256Hash.LENGTH];
-                if (bis.read(rootBytes) != Sha256Hash.LENGTH)
-                    throw new EOFException();
-                Sha256Hash root = Sha256Hash.wrap(rootBytes);
-
-                merkleRootCommitments.put(blockHeight, root);
-            }
-
-            // Pending commitments
-            dbBytes = batchGet(getKey(KeyTypeExtended.UTXO_MERKLE_ROOT_PENDING_COMMITMENTS));
-            bis = new ByteArrayInputStream(dbBytes);
-
-            sizeBytes = new byte[4];
-            if (bis.read(sizeBytes) != 4)
-                throw new EOFException();
-            size = (int) Utils.readUint32(sizeBytes, 0);
-
-            this.merkleRootCommitmentsPending = new HashMap<Sha256Hash, Sha256Hash>();
-            for (int i = 0; i < size; i++) {
-                byte[] blockHashBytes = new byte[Sha256Hash.LENGTH];
-                if (bis.read(blockHashBytes) != Sha256Hash.LENGTH)
-                    throw new EOFException();
-                Sha256Hash blockHash = Sha256Hash.wrap(blockHashBytes);
-
-                byte[] rootBytes = new byte[Sha256Hash.LENGTH];
-                if (bis.read(rootBytes) != Sha256Hash.LENGTH)
-                    throw new EOFException();
-                Sha256Hash root = Sha256Hash.wrap(rootBytes);
-
-                merkleRootCommitmentsPending.put(blockHash, root);
-            }
-        } catch (IOException e) {
-            throw new BlockStoreException("Error loading UTXO Merkle root commitments from database: " + e);
-        } finally {
-            endMethod("readAndInitMerkleRootCommitments");
-        }
-    }
-
-    public void storeMerkleRootCommitments() throws BlockStoreException {
-        beginMethod("storeMerkleRootCommitments");
-        try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            Utils.uint32ToByteStreamLE(merkleRootCommitments.size(), bos);
-            for (Integer blockHeight : merkleRootCommitments.keySet()) {
-                Sha256Hash root = merkleRootCommitments.get(blockHeight);
-                Utils.uint32ToByteStreamLE(blockHeight, bos);
-                bos.write(root.getBytes());
-            }
-            batchPut(getKey(KeyTypeExtended.UTXO_MERKLE_ROOT_COMMITMENTS), bos.toByteArray());
-
-            // Pending commitments
-            bos = new ByteArrayOutputStream();
-            Utils.uint32ToByteStreamLE(merkleRootCommitmentsPending.size(), bos);
-            for (Sha256Hash blockHash : merkleRootCommitmentsPending.keySet()) {
-                Sha256Hash root = merkleRootCommitmentsPending.get(blockHash);
-                bos.write(blockHash.getBytes());
-                bos.write(root.getBytes());
-            }
-            batchPut(getKey(KeyTypeExtended.UTXO_MERKLE_ROOT_PENDING_COMMITMENTS), bos.toByteArray());
-        } catch (IOException e) {
-            throw new BlockStoreException("Error storing UTXO Merkle root commitments to database: " + e);
-        } finally {
-            endMethod("storeMerkleRootCommitments");
-        }
-    }
-
     /**
      * Inherited methods to access the UTXOs
      */
@@ -639,13 +555,15 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
     @Override
     public void put(StoredBlock block) throws BlockStoreException {
         super.put(block);
-        tryRemovePendingMerkleRootCommitment(block.getHeight(), block.getHeader().getHash());
+        // The blockHash to height link is now known, so index the commitment by its block height
+        tryCommitPendingMerkleRootCommitment(block.getHeight(), block.getHeader().getHash());
     }
 
     @Override
     public void put(StoredBlock storedBlock, StoredUndoableBlock undoableBlock) throws BlockStoreException {
         super.put(storedBlock, undoableBlock);
-        tryRemovePendingMerkleRootCommitment(storedBlock.getHeight(), storedBlock.getHeader().getHash());
+        // The blockHash to height link is now known, so index the commitment by its block height
+        tryCommitPendingMerkleRootCommitment(storedBlock.getHeight(), storedBlock.getHeader().getHash());
     }
 
     @Override
@@ -667,7 +585,6 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             // Still need to store something, even if it's an empty list, to not raise an exception when reading it during initialization
             storeShardsHistory();
             storeVersionedMerkleNodes();
-            storeMerkleRootCommitments();
             super.setVerifiedChainHead(chainHead);
         } catch (DBException e) {
             throw new BlockStoreException(e);
@@ -681,7 +598,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
      */
 
     public DatabaseKey getUTXOShardDbKey(UTXOShardKey shardKey) {
-        byte[] dbKey = new byte[DB_KEY_LENGTH_UTXO_SHARD];
+        byte[] dbKey = new byte[DB_KEY_LENGTH_SINGLE_HASH];
         dbKey[0] = (byte) KeyTypeExtended.UTXO_SHARDS_CURRENT.ordinal();
         System.arraycopy(shardKey.getBytes(), 0, dbKey, 1, Sha256Hash.LENGTH);
         return DatabaseKey.wrap(dbKey);
@@ -957,7 +874,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
 
     /** Return the dbKey needed to access the hash of a UTXO Merkle node from its index in the tree **/
     public DatabaseKey getMerkleNodeDbKey(int index) {
-        byte[] dbKey = new byte[DB_KEY_LENGTH_UTXO_MERKLE_TREE];
+        byte[] dbKey = new byte[DB_KEY_LENGTH_SINGLE_INT];
         dbKey[0] = (byte) KeyTypeExtended.UTXO_MERKLE_TREE_CURRENT.ordinal();
         Utils.uint32ToByteArrayLE(index, dbKey, 1);
         return DatabaseKey.wrap(dbKey);
@@ -1138,38 +1055,143 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
      * UTXO Merkle root commitments
      */
 
-    public Sha256Hash getMerkleRootCommitment(int blockHeight) {
-        return merkleRootCommitments.get(blockHeight);
+    public DatabaseKey getMerkleRootCommitmentDbKey(int blockHeight) {
+        byte[] dbKey = new byte[DB_KEY_LENGTH_SINGLE_INT];
+        dbKey[0] = (byte) KeyTypeExtended.UTXO_MERKLE_ROOT_COMMITMENTS.ordinal();
+        Utils.uint32ToByteArrayLE(blockHeight, dbKey, 1);
+        return DatabaseKey.wrap(dbKey);
     }
 
-    public Sha256Hash putMerkleRootCommitmentPending(Sha256Hash blockHash, Sha256Hash root) {
-        return merkleRootCommitmentsPending.put(blockHash, root);
+    public DatabaseKey getPendingMerkleRootCommitmentDbKey(Sha256Hash blockHash) {
+        byte[] dbKey = new byte[DB_KEY_LENGTH_SINGLE_HASH];
+        dbKey[0] = (byte) KeyTypeExtended.UTXO_MERKLE_ROOT_COMMITMENTS.ordinal();
+        System.arraycopy(blockHash.getBytes(), 0, dbKey, 1, Sha256Hash.LENGTH);
+        return DatabaseKey.wrap(dbKey);
+    }
+
+    public Sha256Hash getMerkleRootCommitment(int blockHeight) throws BlockStoreException {
+        beginMethod("getMerkleRootCommitment");
+        try {
+            DatabaseKey dbKey = getMerkleRootCommitmentDbKey(blockHeight);
+            byte[] inbytes = batchGet(dbKey.getBytes());
+            if (inbytes == null) {
+                return null;
+            }
+            ByteArrayInputStream bis = new ByteArrayInputStream(inbytes);
+            return Sha256Hash.fromStream(bis);
+        } catch (IOException e) {
+            throw new BlockStoreException("Error getting Merkle root commitment from block " + blockHeight, e);
+        } finally {
+            endMethod("getMerkleRootCommitment");
+        }
+    }
+
+    public Sha256Hash getMerkleRootPendingCommitment(Sha256Hash blockHash) throws BlockStoreException {
+        beginMethod("getMerkleRootPendingCommitment");
+        try {
+            DatabaseKey dbKey = getPendingMerkleRootCommitmentDbKey(blockHash);
+            byte[] inbytes = batchGet(dbKey.getBytes());
+            if (inbytes == null) {
+                return null;
+            }
+            ByteArrayInputStream bis = new ByteArrayInputStream(inbytes);
+            return Sha256Hash.fromStream(bis);
+        } catch (IOException e) {
+            throw new BlockStoreException("Error getting pending Merkle root commitment from block " + blockHash, e);
+        } finally {
+            endMethod("getMerkleRootPendingCommitment");
+        }
+    }
+
+    protected void putMerkleRootCommitment(int blockHeight, Sha256Hash root) throws BlockStoreException {
+        beginMethod("putMerkleRootCommitment");
+        try {
+            batchPut(getMerkleRootCommitmentDbKey(blockHeight).getBytes(), root.getBytes());
+            // Keep the oldest merkle root to know which ones to remove
+            if (heightOldestMerkleRootCommitment > blockHeight) {
+                heightOldestMerkleRootCommitment = blockHeight;
+                storeHeightOldestMerkleRootCommitment();
+            }
+        } finally {
+            endMethod("putMerkleRootCommitment");
+        }
+    }
+
+    public void putPendingMerkleRootCommitment(Sha256Hash blockHash, Sha256Hash root) {
+        beginMethod("putPendingMerkleRootCommitment");
+        try {
+            batchPut(getPendingMerkleRootCommitmentDbKey(blockHash).getBytes(), root.getBytes());
+        } finally {
+            endMethod("putPendingMerkleRootCommitment");
+        }
+    }
+
+    public void removeMerkleRootCommitment(int blockHeight) {
+        beginMethod("removeMerkleRootCommitment");
+        try {
+            batchDelete(getMerkleRootCommitmentDbKey(blockHeight).getBytes());
+        } finally {
+            endMethod("removeMerkleRootCommitment");
+        }
+    }
+
+    public void removePendingMerkleRootCommitment(Sha256Hash blockHash) {
+        beginMethod("removePendingMerkleRootCommitment");
+        try {
+            batchDelete(getPendingMerkleRootCommitmentDbKey(blockHash).getBytes());
+        } finally {
+            endMethod("removePendingMerkleRootCommitment");
+        }
+    }
+
+    public int readHeightOldestMerkleRootCommitment() throws BlockStoreException {
+        beginMethod("readHeightOldestMerkleRootCommitment");
+        try {
+            byte[] bytes = batchGet(getKey(KeyTypeExtended.HEIGHT_OLDEST_MERKLE_ROOT_COMMITMENT));
+            ByteArrayInputStream bis = new ByteArrayInputStream(bytes);
+            return (int) Utils.readUint32FromByteStreamLE(bis);
+        } catch (IOException e) {
+            throw new BlockStoreException("Error loading the height of the oldest Merkle root commitment: " + e);
+        } finally {
+            endMethod("readHeightOldestMerkleRootCommitment");
+        }
+    }
+
+    public void storeHeightOldestMerkleRootCommitment() throws BlockStoreException {
+        beginMethod("storeHeightOldestMerkleRootCommitment");
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            Utils.uint32ToByteStreamLE(heightOldestMerkleRootCommitment, bos);
+            batchPut(getKey(KeyTypeExtended.HEIGHT_OLDEST_MERKLE_ROOT_COMMITMENT), bos.toByteArray());
+        } catch (IOException e) {
+            throw new BlockStoreException("Error storing the height of the oldest Merkle root commitment: " + e);
+        } finally {
+            endMethod("storeHeightOldestMerkleRootCommitment");
+        }
     }
 
     /** Remove merkle root commitments that passed the age limit and update the stored list */
     protected void removeOldMerkleRootCommitments(int heightLimit) throws BlockStoreException {
-        Set<Integer> itemsToDelete = new HashSet<Integer>();
-        for (Iterator<Integer> it = merkleRootCommitments.keySet().iterator(); it.hasNext();) {
-            int blockHeight = it.next();
-            if (blockHeight > heightLimit) {
-                break;
-            }
-            itemsToDelete.add(blockHeight);
+        if (heightOldestMerkleRootCommitment == Integer.MAX_VALUE) {
+            // The value has never been changed => no commitments stored
+            return;
         }
-        for (int item : itemsToDelete) {
-            merkleRootCommitments.remove(item);
+        while (heightOldestMerkleRootCommitment < heightLimit) {
+            removeMerkleRootCommitment(heightOldestMerkleRootCommitment);
+            heightOldestMerkleRootCommitment++;
         }
+        storeHeightOldestMerkleRootCommitment();
     }
 
     /** Commitments are extracted from blocks asap and can only be committed once we know the block height */
-    protected void tryRemovePendingMerkleRootCommitment(int blockHeight, Sha256Hash blockHash) {
+    protected void tryCommitPendingMerkleRootCommitment(int blockHeight, Sha256Hash blockHash) throws BlockStoreException {
         if (blockHeight == 0) {
             return;
         }
-        Sha256Hash root = merkleRootCommitmentsPending.get(blockHash);
+        Sha256Hash root = getMerkleRootPendingCommitment(blockHash);
         if (root != null) {
-            merkleRootCommitments.put(blockHeight, root);
-            merkleRootCommitmentsPending.remove(blockHash);
+            putMerkleRootCommitment(blockHeight, root);
+            removePendingMerkleRootCommitment(blockHash);
         }
     }
 

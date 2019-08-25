@@ -28,6 +28,7 @@ import com.google.common.primitives.UnsignedLongs;
 import org.spongycastle.crypto.digests.RIPEMD160Digest;
 
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -218,6 +219,14 @@ public class Utils {
     public static int readUint16BE(byte[] bytes, int offset) {
         return ((bytes[offset] & 0xff) << 8) |
                 (bytes[offset + 1] & 0xff);
+    }
+
+    /** Parse 4 bytes from the bytes stream without offset as a 32-bit integer in little endian format. */
+    public static int readUint32FromByteStreamLE(InputStream in) throws IOException {
+        byte[] bytes = new byte[4];
+        if (in.read(bytes) != 4)
+            throw new EOFException();
+        return (int) Utils.readUint32(bytes, 0);
     }
 
     /**

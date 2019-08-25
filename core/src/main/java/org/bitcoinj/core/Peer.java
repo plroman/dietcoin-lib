@@ -1234,7 +1234,7 @@ public class Peer extends PeerSocketHandler {
             Sha256Hash utxoMerkleRoot = m.extractUTXOMerkleRoot();
             if (utxoMerkleRoot != null) {
                 LevelDBShardedBlockStore storeSh = (LevelDBShardedBlockStore) blockChain.getBlockStore();
-                storeSh.putMerkleRootCommitmentPending(m.getHash(), utxoMerkleRoot);
+                storeSh.putPendingMerkleRootCommitment(m.getHash(), utxoMerkleRoot);
             }
         }
 

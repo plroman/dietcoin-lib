@@ -20,9 +20,12 @@ package org.bitcoinj.core;
 import com.google.common.io.ByteStreams;
 import com.google.common.primitives.*;
 
+import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.Serializable;
 import java.math.BigInteger;
 import java.security.MessageDigest;
@@ -143,6 +146,16 @@ public class Sha256Hash implements Serializable, Comparable<Sha256Hash> {
         } finally {
             in.close();
         }
+    }
+
+    /**
+     * Read a SHA-256 hash from a stream (e.g., when deserializing from database).
+     */
+    public static Sha256Hash fromStream(InputStream in) throws IOException {
+        byte[] bytes = new byte[Sha256Hash.LENGTH];
+        if (in.read(bytes) != Sha256Hash.LENGTH)
+            throw new EOFException();
+        return Sha256Hash.wrap(bytes);
     }
 
     /**
