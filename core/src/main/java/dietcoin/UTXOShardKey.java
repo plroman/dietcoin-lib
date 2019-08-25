@@ -2,6 +2,9 @@ package dietcoin;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.Arrays;
 
 import org.bitcoinj.core.Sha256Hash;
@@ -24,6 +27,13 @@ public class UTXOShardKey {
     public static UTXOShardKey copyOf(byte[] shardKey) {
         checkArgument(shardKey.length == Sha256Hash.LENGTH);
         return new UTXOShardKey(Arrays.copyOf(shardKey, shardKey.length));
+    }
+
+    public static UTXOShardKey fromStream(InputStream in) throws IOException {
+        byte[] bytes = new byte[Sha256Hash.LENGTH];
+        if (in.read(bytes) != Sha256Hash.LENGTH)
+            throw new EOFException();
+        return UTXOShardKey.wrap(bytes);
     }
 
     @Override

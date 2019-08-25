@@ -316,10 +316,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             byte[] historyBytes = batchGet(getKey(KeyTypeExtended.UTXO_SHARDS_HISTORY));
             ByteArrayInputStream bis = new ByteArrayInputStream(historyBytes);
 
-            byte[] arraySizeBytes = new byte[4];
-            if (bis.read(arraySizeBytes) != 4)
-                throw new EOFException();
-            int arraySize = (int) Utils.readUint32(arraySizeBytes, 0);
+            int arraySize = (int) Utils.readUint32FromByteStreamLE(bis);
 
             this.versionedShards = new LinkedList<VersionedUTXOShardIndex>();
             for (int i = 0; i < arraySize; i++) {
@@ -354,20 +351,12 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
             byte[] dbBytes = batchGet(getKey(KeyTypeExtended.UTXO_MERKLE_TREE_VERSIONED));
             ByteArrayInputStream bis = new ByteArrayInputStream(dbBytes);
 
-            byte[] sizeBytes = new byte[4];
-            if (bis.read(sizeBytes) != 4)
-                throw new EOFException();
-            int size = (int) Utils.readUint32(sizeBytes, 0);
+            int size = (int) Utils.readUint32FromByteStreamLE(bis);
 
             this.versionedMerkleNodes = new LinkedHashMap<VersionedMerkleTreeNodeIndex, Sha256Hash>();
             for (int i = 0; i < size; i++) {
                 VersionedMerkleTreeNodeIndex nodeIndex = new VersionedMerkleTreeNodeIndex(bis);
-
-                byte[] hashBytes = new byte[Sha256Hash.LENGTH];
-                if (bis.read(hashBytes) != Sha256Hash.LENGTH)
-                    throw new EOFException();
-                Sha256Hash hash = Sha256Hash.wrap(hashBytes);
-
+                Sha256Hash hash = Sha256Hash.fromStream(bis);
                 versionedMerkleNodes.put(nodeIndex, hash);
             }
         } catch (IOException e) {
@@ -916,10 +905,7 @@ public class LevelDBShardedBlockStore extends LevelDBFullPrunedBlockStore {
                 return null;
             }
             ByteArrayInputStream bis = new ByteArrayInputStream(inbytes);
-            byte[] hashBytes = new byte[Sha256Hash.LENGTH];
-            if (bis.read(hashBytes) != Sha256Hash.LENGTH)
-                throw new BlockStoreException("EOF while reading a merkle node from database");
-            return Sha256Hash.wrap(hashBytes);
+            return Sha256Hash.fromStream(bis);
         } catch (IOException e) {
             throw new BlockStoreException("IOException while reading a merkle node from database");
         } finally {

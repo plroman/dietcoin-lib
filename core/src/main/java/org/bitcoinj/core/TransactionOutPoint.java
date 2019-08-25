@@ -23,7 +23,6 @@ import org.bitcoinj.wallet.*;
 
 import javax.annotation.*;
 import java.io.*;
-import java.nio.ByteBuffer;
 
 import static com.google.common.base.Preconditions.*;
 
@@ -69,15 +68,8 @@ public class TransactionOutPoint extends ChildMessage implements Comparable<Tran
 
     public TransactionOutPoint(NetworkParameters params, InputStream in) throws IOException {
         super(params);
-        byte[] hashBytes = new byte[Sha256Hash.LENGTH];
-        if (in.read(hashBytes) != Sha256Hash.LENGTH)
-            throw new EOFException();
-        hash = Sha256Hash.wrap(hashBytes);
-
-        byte[] indexBytes = new byte[4];
-        if (in.read(indexBytes) != 4)
-            throw new EOFException();
-        index = Utils.readUint32(indexBytes, 0);
+        hash = Sha256Hash.fromStream(in);
+        index = Utils.readUint32FromByteStreamLE(in);
     }
 
     public TransactionOutPoint(NetworkParameters params, TransactionOutput connectedOutput) {

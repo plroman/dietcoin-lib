@@ -126,32 +126,13 @@ public class UTXOShard extends Message {
     /** Used for database serializing, works in pair with serializeToStream(). */
     public UTXOShard(NetworkParameters params, InputStream in) throws IOException {
         this.serializedItems = new HashMap<TransactionOutPoint, byte[]>();
-
-        byte[] hashBytes = new byte[Sha256Hash.LENGTH];
-        if (in.read(hashBytes) != Sha256Hash.LENGTH)
-            throw new EOFException();
-        this.hash = Sha256Hash.wrap(hashBytes);
         this.hashToDate = true;
 
-        byte[] keyBytes = new byte[Sha256Hash.LENGTH];
-        if (in.read(keyBytes) != Sha256Hash.LENGTH)
-            throw new EOFException();
-        this.key = UTXOShardKey.wrap(keyBytes);
-
-        byte[] creationBlockHashBytes = new byte[Sha256Hash.LENGTH];
-        if (in.read(creationBlockHashBytes) != Sha256Hash.LENGTH)
-            throw new EOFException();
-        this.creationBlockHash = Sha256Hash.wrap(creationBlockHashBytes);
-
-        byte[] creationBlockHeightBytes = new byte[4];
-        if (in.read(creationBlockHeightBytes) != 4)
-            throw new EOFException();
-        this.creationBlockHeight = (int) Utils.readUint32(creationBlockHeightBytes, 0);
-
-        byte[] mapSizeBytes = new byte[4];
-        if (in.read(mapSizeBytes) != 4)
-            throw new EOFException();
-        int mapSize = (int) Utils.readUint32(mapSizeBytes, 0);
+        this.hash = Sha256Hash.fromStream(in);
+        this.key = UTXOShardKey.fromStream(in);
+        this.creationBlockHash = Sha256Hash.fromStream(in);
+        this.creationBlockHeight = (int) Utils.readUint32FromByteStreamLE(in);
+        int mapSize = (int) Utils.readUint32FromByteStreamLE(in);
 
         this.utxos = new TreeMap<TransactionOutPoint, UTXO>();
         for (int i = 0; i < mapSize; i++) {

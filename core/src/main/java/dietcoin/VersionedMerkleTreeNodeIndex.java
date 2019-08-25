@@ -1,6 +1,5 @@
 package dietcoin;
 
-import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -22,15 +21,8 @@ public class VersionedMerkleTreeNodeIndex {
 
     /** Used for database serializing, works in pair with serializeToStream(). */
     public VersionedMerkleTreeNodeIndex(InputStream in) throws IOException {
-        byte[] heightBytes = new byte[4];
-        if (in.read(heightBytes) != 4)
-            throw new EOFException();
-        this.deletionHeight = (int) Utils.readUint32(heightBytes, 0);
-
-        byte[] indexBytes = new byte[4];
-        if (in.read(indexBytes) != 4)
-            throw new EOFException();
-        this.index = (int) Utils.readUint32(indexBytes, 0);
+        this.deletionHeight = (int) Utils.readUint32FromByteStreamLE(in);
+        this.index = (int) Utils.readUint32FromByteStreamLE(in);
     }
 
     public void serializeToStream(OutputStream out) throws IOException {

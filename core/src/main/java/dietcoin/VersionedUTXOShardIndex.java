@@ -1,12 +1,10 @@
 package dietcoin;
 
-import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Objects;
 
-import org.bitcoinj.core.Sha256Hash;
 import org.bitcoinj.core.Utils;
 
 /**
@@ -22,15 +20,8 @@ public class VersionedUTXOShardIndex {
     }
 
     public VersionedUTXOShardIndex(InputStream in) throws IOException {
-        byte[] deletionHeightBytes = new byte[4];
-        if (in.read(deletionHeightBytes) != 4)
-            throw new EOFException();
-        this.deletionHeight = (int) Utils.readUint32(deletionHeightBytes, 0);
-
-        byte[] shardKeyBytes = new byte[Sha256Hash.LENGTH];
-        if (in.read(shardKeyBytes) != Sha256Hash.LENGTH)
-            throw new EOFException();
-        this.shardKey = UTXOShardKey.wrap(shardKeyBytes);
+        this.deletionHeight = (int) Utils.readUint32FromByteStreamLE(in);
+        this.shardKey = UTXOShardKey.fromStream(in);
     }
 
     public void serializeToStream(OutputStream out) throws IOException {
