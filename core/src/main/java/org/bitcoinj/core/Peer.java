@@ -919,12 +919,15 @@ public class Peer extends PeerSocketHandler {
 
                         if (item.type == InventoryItem.Type.Block) {
                             // Inject the UTXO Merkle root in the block if this is a Dietcoin replayer
-                            if (getVersionMessage().isDietcoinSupported() && context.isInReplay()) {
+                            if (!block.getHash().equals(Context.get().getParams().getGenesisBlock().getHash())
+                                    && getVersionMessage().isDietcoinSupported()
+                                    && context.isInReplay()) {
                                 LevelDBShardedBlockStore storeSh = (LevelDBShardedBlockStore) store;
                                 Sha256Hash utxoMRoot = storeSh.getMostFittingMerkleNode(0, storedBlock.getHeader().getHash());
-                                if (utxoMRoot != null) {
-                                    block.injectUTXOMerkleRoot(utxoMRoot);
+                                if (utxoMRoot == null) {
+                                    utxoMRoot = Sha256Hash.ZERO_HASH;
                                 }
+                                block.injectUTXOMerkleRoot(utxoMRoot);
                             }
 
                             sendMessage(block);
@@ -1231,7 +1234,9 @@ public class Peer extends PeerSocketHandler {
         }
 
         // Remove the UTXO Merkle root from the block now if this is a Dietcoin client, do it before other checks
-        if (getVersionMessage().isDietcoinSupported() && context.isInReplay()) {
+        if (!m.getHash().equals(Context.get().getParams().getGenesisBlock().getHash())
+                && getVersionMessage().isDietcoinSupported()
+                && context.isInReplay()) {
             Sha256Hash utxoMerkleRoot = m.extractUTXOMerkleRoot();
             if (utxoMerkleRoot != null) {
                 LevelDBShardedBlockStore storeSh = (LevelDBShardedBlockStore) blockChain.getBlockStore();
