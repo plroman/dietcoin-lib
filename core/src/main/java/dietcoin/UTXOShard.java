@@ -1,25 +1,21 @@
 package dietcoin;
 
 import java.io.ByteArrayOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.TreeMap;
+import java.util.Objects;
+import java.util.TreeSet;
 
-import org.bitcoinj.core.Coin;
+import org.bitcoinj.core.Context;
 import org.bitcoinj.core.Message;
 import org.bitcoinj.core.NetworkParameters;
-import org.bitcoinj.core.ProtocolException;
 import org.bitcoinj.core.Sha256Hash;
 import org.bitcoinj.core.TransactionOutPoint;
-import org.bitcoinj.core.UTXO;
 import org.bitcoinj.core.Utils;
-import org.bitcoinj.script.Script;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,19 +27,16 @@ public class UTXOShard extends Message {
     private UTXOShardKey key;
     private Sha256Hash creationBlockHash;
     private int creationBlockHeight;
-    // TODO DTC: could maybe replace TreeMap with HashMap and sort only when serializing
-    // but the copy-then-sorting overhead on the entire map might be bigger than sorting
-    // when putting/removing items as is done now
-    private Map<TransactionOutPoint, UTXO> utxos;
+    private TreeSet<TransactionOutPoint> outpoints;
     private Sha256Hash hash;
-    private boolean hashToDate;
 
-    private Map<TransactionOutPoint, byte[]> serializedItems;
+    private Map<TransactionOutPoint, byte[]> serializedOutpoints;
+    private boolean hashToDate;
 
 
     /** Used to create a shard query when sending/receiving it. */
     public UTXOShard(UTXOShardKey key, Sha256Hash creationBlockHash) {
-        this(key, creationBlockHash, -1, new TreeMap<TransactionOutPoint, UTXO>());
+        this(key, creationBlockHash, -1, new TreeSet<TransactionOutPoint>());
         this.hashToDate = true;
     }
 
@@ -52,17 +45,7 @@ public class UTXOShard extends Message {
         stream.write(Utils.reverseBytes(getKey().getBytes()));
         stream.write(getCreationBlockHash().getReversedBytes());
         Utils.uint32ToByteStreamLE(getCreationBlockHeight(), stream);
-        Utils.uint32ToByteStreamLE(utxos.size(), stream);
-        for (UTXO utxo : utxos.values()) {
-            stream.write(utxo.getHash().getReversedBytes());
-            Utils.uint32ToByteStreamLE(utxo.getIndex(), stream);
-            Utils.int64ToByteStreamLE(utxo.getValue().getValue(), stream);
-            Utils.uint32ToByteStreamLE(utxo.getHeight(), stream);
-            stream.write(new byte[]{utxo.isCoinbase() ? (byte) 1 : 0});
-            byte[] script = utxo.getScript().getProgram();
-            Utils.uint32ToByteStreamLE(script.length, stream);
-            stream.write(script);
-        }
+        // outpoints are sent separately
     }
 
     /** Used when receiving a shard, works in pair with parse(). */
@@ -76,69 +59,65 @@ public class UTXOShard extends Message {
 
     @Override
     protected void parse() {
-        // Read a shard with its metadata (key, date) and data (UTXOs)
+        // Read the metadata of a shard
         // - 32B key of shard
         // - 32B block creation hash of shard
-        // - 32B block creation height of shard
-        // - 4B nbUTXOs in shard
-        //     - xB UTXO #1
-        //     ...
-        this.hashToDate = false;
-        serializedItems = new HashMap<TransactionOutPoint, byte[]>();
+        // - 4B block creation height of shard
         int initialCursor = cursor;
         key = UTXOShardKey.wrap(Utils.reverseBytes(readBytes(Sha256Hash.LENGTH)));
         creationBlockHash = readHash();
         creationBlockHeight = (int) readUint32();
-        long nbUtxos = readUint32();
-        utxos = new TreeMap<TransactionOutPoint, UTXO>();
-        for (int i = 0; i < nbUtxos; i++) {
-            // TODO: move that to UTXO.parse() instead?
-            Sha256Hash txHash = readHash();
-            long index = readUint32();
-            Coin value = Coin.valueOf(readInt64());
-            int height = (int) readUint32();
-            boolean coinbase = readBytes(1)[0] == 1;
-            int scriptLength = (int) readUint32();
-            Script script = new Script(readBytes(scriptLength));
-
-            TransactionOutPoint outpoint = new TransactionOutPoint(getParams(), index, txHash);
-            UTXO utxo = new UTXO(txHash, index, value, height, coinbase, script);
-            putUTXO(outpoint, utxo);
-
-        }
         length = cursor - initialCursor;
+
+        outpoints = new TreeSet<TransactionOutPoint>();
+        serializedOutpoints = new HashMap<TransactionOutPoint, byte[]>();
+        hash = null;
+        hashToDate = false;
     }
 
     /** Used to create an empty shard to fill later. */
     public UTXOShard(UTXOShardKey key, Sha256Hash creationBlockHash, int creationBlockHeight) {
-        this(key, creationBlockHash, creationBlockHeight, new TreeMap<TransactionOutPoint, UTXO>());
+        this(key, creationBlockHash, creationBlockHeight, new TreeSet<TransactionOutPoint>());
     }
 
-    private UTXOShard(UTXOShardKey key, Sha256Hash creationBlockHash, int creationBlockHeight, Map<TransactionOutPoint, UTXO> utxos) {
+    /** Copy constructor, watch out for the Collections content that don't get copied */
+    public UTXOShard(UTXOShard dolly) {
+        this.key = dolly.key;
+        this.creationBlockHash = dolly.creationBlockHash;
+        this.creationBlockHeight = dolly.creationBlockHeight;
+        this.outpoints = new TreeSet<TransactionOutPoint>();
+        for (TransactionOutPoint outpoint : dolly.outpoints) {
+            this.outpoints.add(new TransactionOutPoint(Context.get().getParams(), outpoint.getIndex(), outpoint.getHash()));
+        }
+        this.serializedOutpoints = dolly.serializedOutpoints;
+        this.hash = dolly.hash;
+        this.hashToDate = dolly.hashToDate;
+    }
+
+    private UTXOShard(UTXOShardKey key, Sha256Hash creationBlockHash, int creationBlockHeight, TreeSet<TransactionOutPoint> outpoints) {
         this.key = key;
         this.creationBlockHash = creationBlockHash;
         this.creationBlockHeight = creationBlockHeight;
-        this.utxos = new TreeMap<TransactionOutPoint, UTXO>(utxos);
+        this.outpoints = outpoints;
+        this.serializedOutpoints = new HashMap<TransactionOutPoint, byte[]>();
+        this.hash = null;
         this.hashToDate = false;
-        this.serializedItems = new HashMap<TransactionOutPoint, byte[]>();
     }
 
     /** Used for database serializing, works in pair with serializeToStream(). */
     public UTXOShard(NetworkParameters params, InputStream in) throws IOException {
-        this.serializedItems = new HashMap<TransactionOutPoint, byte[]>();
+        this.serializedOutpoints = new HashMap<TransactionOutPoint, byte[]>();
         this.hashToDate = true;
 
         this.hash = Sha256Hash.fromStream(in);
         this.key = UTXOShardKey.fromStream(in);
         this.creationBlockHash = Sha256Hash.fromStream(in);
         this.creationBlockHeight = (int) Utils.readUint32FromByteStreamLE(in);
-        int mapSize = (int) Utils.readUint32FromByteStreamLE(in);
 
-        this.utxos = new TreeMap<TransactionOutPoint, UTXO>();
-        for (int i = 0; i < mapSize; i++) {
-            TransactionOutPoint outpoint = new TransactionOutPoint(params, in);
-            UTXO utxo = new UTXO(in);
-            this.utxos.put(outpoint, utxo);
+        int size = (int) Utils.readUint32FromByteStreamLE(in);
+        this.outpoints = new TreeSet<TransactionOutPoint>();
+        for (int i = 0; i < size; i++) {
+            this.outpoints.add(new TransactionOutPoint(params, in));
         }
     }
 
@@ -151,21 +130,18 @@ public class UTXOShard extends Message {
         out.write(getKey().getBytes());
         out.write(creationBlockHash.getBytes());
         Utils.uint32ToByteStreamLE(creationBlockHeight, out);
-        Utils.uint32ToByteStreamLE(utxos.size(), out);
-        for (TransactionOutPoint outpoint : utxos.keySet()) {
-            byte[] itemBytes = serializedItems.get(outpoint);
-            if (itemBytes == null) {
-                // Store the serialization of an immutable pair (outpoint, utxo) to avoid having to recompute it
-                UTXO utxo = utxos.get(outpoint);
 
+        Utils.uint32ToByteStreamLE(outpoints.size(), out);
+        for (TransactionOutPoint outpoint : outpoints) {
+            byte[] bytes = serializedOutpoints.get(outpoint);
+            if (bytes == null) {
+                // Store in memory the serialization to avoid having to recompute it
                 ByteArrayOutputStream localOut = new ByteArrayOutputStream();
                 outpoint.serializeToStream(localOut);
-                utxo.serializeToStream(localOut);
-
-                itemBytes = localOut.toByteArray();
-                serializedItems.put(outpoint, itemBytes);
+                bytes = localOut.toByteArray();
+                serializedOutpoints.put(outpoint, bytes);
             }
-            out.write(itemBytes);
+            out.write(bytes);
         }
     }
 
@@ -184,7 +160,7 @@ public class UTXOShard extends Message {
 
     /**
      * Computes the hash of the serialized shard.
-     * hash = sha256(sha256( serialized(key, creation hash, creation height, utxos) ))
+     * hash = sha256(sha256( serialized(key, creation hash, creation height, utxo outpoints) ))
      * @return The computed hash
      * @throws IOException
      */
@@ -210,18 +186,23 @@ public class UTXOShard extends Message {
     }
 
     @Override
+    public int hashCode() {
+        return Objects.hash(getCreationBlockHash(), getKey());
+    }
+
+    @Override
     public String toString() {
         StringBuilder sb = new StringBuilder();
         sb.append("UTXO shard");
         Long keyHumanReadable = Utils.readUint32(getKey().getBytes(), 0);
         sb.append("\tkey: ").append(keyHumanReadable);
         sb.append("\thash: ").append(getHash());
-        sb.append("\tutxos: ").append(getUtxosCount());
+        sb.append("\toutpoints: ").append(getOutPoints().size());
 
         try {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            for (UTXO utxo : getAllUTXOs()) {
-                utxo.serializeToStream(bos);
+            for (TransactionOutPoint outpoint : getOutPoints()) {
+                outpoint.serializeToStream(bos);
             }
             double size = bos.toByteArray().length / 1024.0;
             sb.append("\tsize: ").append(String.format(Locale.US, "%.3f", size)).append(" KiB");
@@ -250,29 +231,29 @@ public class UTXOShard extends Message {
         this.creationBlockHeight = creationBlockHeight;
     }
 
-    public Collection<UTXO> getAllUTXOs() {
-        return utxos.values();
+    public TreeSet<TransactionOutPoint> getOutPoints() {
+        return outpoints;
     }
 
-    public int getUtxosCount() {
-        return utxos.size();
+    public boolean containsOutPoint(Sha256Hash hash, long index) {
+        return outpoints.contains(new TransactionOutPoint(Context.get().getParams(), index, hash));
     }
 
-    public UTXO getUTXO(TransactionOutPoint outpoint) {
-        return utxos.get(outpoint);
-    }
-
-    public UTXO putUTXO(TransactionOutPoint outpoint, UTXO utxo) {
-        hashToDate = false;
-        return utxos.put(outpoint, utxo);
-    }
-
-    public UTXO removeUTXO(TransactionOutPoint outpoint) {
-        UTXO utxo = utxos.remove(outpoint);
-        if (utxo != null) {
+    public boolean addOutPoint(Sha256Hash hash, long index) {
+        boolean newItem = outpoints.add(new TransactionOutPoint(Context.get().getParams(), index, hash));
+        if (newItem) {
             hashToDate = false;
-            serializedItems.remove(outpoint);
         }
-        return utxo;
+        return newItem;
+    }
+
+    public boolean removeOutPoint(Sha256Hash hash, long index) {
+        TransactionOutPoint outpoint = new TransactionOutPoint(Context.get().getParams(), index, hash);
+        boolean wasPresent = outpoints.remove(outpoint);
+        if (wasPresent) {
+            hashToDate = false;
+            serializedOutpoints.remove(outpoint);
+        }
+        return wasPresent;
     }
 }

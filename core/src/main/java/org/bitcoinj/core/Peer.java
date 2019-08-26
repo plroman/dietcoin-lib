@@ -43,6 +43,7 @@ import dietcoin.PrefixShardingPolicy;
 import dietcoin.UTXOPartialMerkleTreeMessage;
 import dietcoin.UTXOMerkleRootMessage;
 import dietcoin.UTXOShard;
+import dietcoin.UTXOShardWithUTXOs;
 import dietcoin.UTXOShardsMessage;
 import net.jcip.annotations.GuardedBy;
 import org.slf4j.Logger;
@@ -170,7 +171,7 @@ public class Peer extends PeerSocketHandler {
     @GuardedBy("getAddrFutures") private final LinkedList<SettableFuture<AddressMessage>> getAddrFutures;
     @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<UTXOsMessage>> getutxoFutures;
     /** Dietcoin specific */
-    @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<List<UTXOShard>>> getUTXOShardsFutures;
+    @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<List<UTXOShardWithUTXOs>>> getUTXOShardsFutures;
     @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<UTXOPartialMerkleTreeMessage>> getUTXOPartialMerkleTreeFutures;
     @Nullable @GuardedBy("lock") private LinkedList<SettableFuture<Sha256Hash>> getUTXOMerkleRootFutures;
 
@@ -2174,9 +2175,9 @@ public class Peer extends PeerSocketHandler {
     /**
      * Query the remote peer for a list of UTXO shards.
      * @param shards List of shards to query
-     * @return A future containing the reply from the remote peer
+     * @return A future containing the requested shards
      */
-    public ListenableFuture<List<UTXOShard>> getUTXOShards(Collection<UTXOShard> shards) {
+    public ListenableFuture<List<UTXOShardWithUTXOs>> getUTXOShards(Collection<UTXOShard> shards) {
         return getUTXOShards(null, shards);
     }
 
@@ -2185,7 +2186,7 @@ public class Peer extends PeerSocketHandler {
      * @param blockHash Hash of the block of interest
      * @return A future containing the requested shards
      */
-    public ListenableFuture<List<UTXOShard>> getUTXOShardsForBlock(Sha256Hash blockHash) {
+    public ListenableFuture<List<UTXOShardWithUTXOs>> getUTXOShardsForBlock(Sha256Hash blockHash) {
         return getUTXOShards(blockHash, null);
     }
 
@@ -2195,9 +2196,9 @@ public class Peer extends PeerSocketHandler {
      * @param shards A collection of shards where each shard contains at least its key. If set to null, query for all shards for block blockHash
      * @return A future containing the requested shards
      */
-    protected ListenableFuture<List<UTXOShard>> getUTXOShards(Sha256Hash blockHash, Collection<UTXOShard> shards) {
+    protected ListenableFuture<List<UTXOShardWithUTXOs>> getUTXOShards(Sha256Hash blockHash, Collection<UTXOShard> shards) {
         lock.lock();
-        SettableFuture<List<UTXOShard>> future = SettableFuture.create();
+        SettableFuture<List<UTXOShardWithUTXOs>> future = SettableFuture.create();
         try {
             if (!getVersionMessage().isDietcoinSupported()) {
                 throw new ProtocolException("Called a dietcoin feature while not being initialized as a dietcoin node.");
@@ -2207,7 +2208,7 @@ public class Peer extends PeerSocketHandler {
                 return null;
             }
             if (getUTXOShardsFutures == null) {
-                getUTXOShardsFutures = new LinkedList<SettableFuture<List<UTXOShard>>>();
+                getUTXOShardsFutures = new LinkedList<SettableFuture<List<UTXOShardWithUTXOs>>>();
             }
             getUTXOShardsFutures.add(future);
         } finally {
@@ -2236,7 +2237,7 @@ public class Peer extends PeerSocketHandler {
         }
 
         lock.lock();
-        List<UTXOShard> reply = new LinkedList<UTXOShard>();
+        List<UTXOShardWithUTXOs> reply = new LinkedList<UTXOShardWithUTXOs>();
         try {
             if (blockChain == null) {
                 log.warn("{}: Received a {} message when Peer is not configured with a chain.", getAddress(), name);
@@ -2250,7 +2251,7 @@ public class Peer extends PeerSocketHandler {
 
                 for (UTXOShard query : mCast.getShards()) {
                     try {
-                        UTXOShard shard = store.getMostFittingShard(query.getKey(), query.getCreationBlockHash());
+                        UTXOShardWithUTXOs shard = store.getMostFittingShard(query.getKey(), query.getCreationBlockHash(), true);
                         if (shard != null && !reply.contains(shard)) {
                             reply.add(shard);
                         }
@@ -2264,7 +2265,10 @@ public class Peer extends PeerSocketHandler {
                 GetUTXOShardsForBlockMessage mCast = (GetUTXOShardsForBlockMessage) m;
 
                 try {
-                    reply.addAll(store.getAllShardsModifiedByBlock(mCast.getBlockHash()));
+                    List<UTXOShardWithUTXOs> shards = store.getShardsModifiedByBlock(mCast.getBlockHash(), true);
+                    if (shards != null) {
+                        reply = shards;
+                    }
                 } catch (BlockStoreException e) {
                     log.warn("{}: Failed to access the store for {} query: {}", getAddress(), mCast, name);
                     log.warn(e.getMessage());
@@ -2285,7 +2289,7 @@ public class Peer extends PeerSocketHandler {
             return;
         }
 
-        SettableFuture<List<UTXOShard>> future = null;
+        SettableFuture<List<UTXOShardWithUTXOs>> future = null;
         lock.lock();
         try {
             if (getUTXOShardsFutures != null) {
@@ -2353,7 +2357,11 @@ public class Peer extends PeerSocketHandler {
             Sha256Hash queryDate = store.get(m.getBlockHash()).getHeader().getPrevBlockHash();
 
             // Find all the shards that must be a leaf of the tree
-            Set<UTXOShard> shards = store.getAllShardsModifiedByBlock(m.getBlockHash());
+            List<UTXOShardWithUTXOs> shardsComplete = store.getShardsModifiedByBlock(m.getBlockHash(), false);
+            List<UTXOShard> shards = new LinkedList<UTXOShard>();
+            for (UTXOShardWithUTXOs shardComplete : shardsComplete) {
+                shards.add(shardComplete.getShard());
+            }
 
             // Reconstruct the partial tree by finding the hash of each parent/sibling of the leaves
             reply = UTXOPartialMerkleTreeMessage.buildFromShards(store, shards, queryDate);

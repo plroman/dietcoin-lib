@@ -30,7 +30,7 @@ import java.util.Locale;
  * It avoids having to store the entire parentTransaction just to get the hash and index.
  * Useful when working with free standing outputs.
  */
-public class UTXO {
+public class UTXO extends ChildMessage {
 
     private Coin value;
     private Script script;
@@ -91,29 +91,15 @@ public class UTXO {
             throw new EOFException();
         value = Coin.valueOf(Utils.readInt64(valueBytes, 0));
 
-        int scriptBytesLength = ((in.read() & 0xFF)) |
-                ((in.read() & 0xFF) << 8) |
-                ((in.read() & 0xFF) << 16) |
-                ((in.read() & 0xFF) << 24);
+        int scriptBytesLength = Utils.readUint32FromByteStreamLE(in);
         byte[] scriptBytes = new byte[scriptBytesLength];
         if (in.read(scriptBytes) != scriptBytesLength)
             throw new EOFException();
         script = new Script(scriptBytes);
 
-        byte[] hashBytes = new byte[32];
-        if (in.read(hashBytes) != 32)
-            throw new EOFException();
-        hash = Sha256Hash.wrap(hashBytes);
-
-        byte[] indexBytes = new byte[4];
-        if (in.read(indexBytes) != 4)
-            throw new EOFException();
-        index = Utils.readUint32(indexBytes, 0);
-
-        height = ((in.read() & 0xFF)) |
-                ((in.read() & 0xFF) << 8) |
-                ((in.read() & 0xFF) << 16) |
-                ((in.read() & 0xFF) << 24);
+        hash = Sha256Hash.fromStream(in);
+        index = Utils.readUint32FromByteStreamLE(in);
+        height = Utils.readUint32FromByteStreamLE(in);
 
         byte[] coinbaseByte = new byte[1];
         in.read(coinbaseByte);
@@ -192,5 +178,37 @@ public class UTXO {
         bos.write(0xFF & (height >> 24));
 
         bos.write(new byte[] { (byte)(coinbase ? 1 : 0) });
+    }
+
+    /** Used when receiving a message, works in pair with parse(). */
+    public UTXO(NetworkParameters params, byte[] payloadBytes, int offset) {
+        super(params, payloadBytes, offset);
+    }
+
+    /** Used when receiving it as a message */
+    @Override
+    protected void parse() throws ProtocolException {
+        int initialCursor = cursor;
+        hash = readHash();
+        index = readUint32();
+        value = Coin.valueOf(readInt64());
+        height = (int) readUint32();
+        coinbase = readBytes(1)[0] == 1;
+        int scriptLength = (int) readUint32();
+        script = new Script(readBytes(scriptLength));
+        length = cursor - initialCursor;
+    }
+
+    /** Used when sending it as a message */
+    @Override
+    protected void bitcoinSerializeToStream(OutputStream stream) throws IOException {
+        stream.write(getHash().getReversedBytes());
+        Utils.uint32ToByteStreamLE(getIndex(), stream);
+        Utils.int64ToByteStreamLE(getValue().getValue(), stream);
+        Utils.uint32ToByteStreamLE(getHeight(), stream);
+        stream.write(new byte[]{isCoinbase() ? (byte) 1 : 0});
+        byte[] script = getScript().getProgram();
+        Utils.uint32ToByteStreamLE(script.length, stream);
+        stream.write(script);
     }
 }

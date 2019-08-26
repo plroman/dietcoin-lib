@@ -247,6 +247,9 @@ public class DietBlockChain extends BlockChain {
                 int blockHeight = sBlock.getHeight();
                 log.info("Starting verification of block " + blockHeight + " with hash " + blockHash);
 
+                // Enable batched leveldb writing, commitment is made at doSetChainHead()
+                blockStore.beginDatabaseBatchWrite();
+
                 // 1- Get block
                 Block block = peer.getBlock(blockHash).get();
                 if (block == null) {
@@ -275,20 +278,23 @@ public class DietBlockChain extends BlockChain {
                 }
 
                 // 5- Download shards for block
-                Future<List<UTXOShard>> futShards = peer.getUTXOShardsForBlock(blockHash);
-                List<UTXOShard> shards = futShards.get();
+                Future<List<UTXOShardWithUTXOs>> futShards = peer.getUTXOShardsForBlock(blockHash);
+                List<UTXOShardWithUTXOs> shards = futShards.get();
 
                 // 6- Verify shards against MTree
                 if (shardsInTree.size() < shards.size()) {
                     throw new VerificationException("Not enough leaves in the UTXO MTree, can't check"
                             + " authenticity of all the shards");
                 }
-                for (UTXOShard shard : shards) {
-                    if (!shardsInTree.contains(shard.getHash())) {
-                        throw new VerificationException("The UTXO shard with key " + shard.getKey().toString()
+                for (UTXOShardWithUTXOs shardComplete : shards) {
+                    if (!shardsInTree.contains(shardComplete.getShard().getHash())) {
+                        throw new VerificationException("The UTXO shard with key " + shardComplete.getShard().getKey().toString()
                                 + " is not in the Merkle tree sent by the remote peer, verification failed.");
                     }
-                    blockStore.putUTXOShard(shard);
+                    blockStore.putUTXOShard(shardComplete.getShard(), false);
+                    for (UTXO utxo : shardComplete.getUtxos()) {
+                        blockStore.addUnspentTransactionOutput(utxo, blockHeight, blockHash);
+                    }
                 }
 
                 // 7- Verify block transactions and update UTXO shards in the process

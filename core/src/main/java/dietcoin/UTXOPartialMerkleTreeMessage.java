@@ -1,6 +1,7 @@
 package dietcoin;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -8,7 +9,6 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
-import java.util.Set;
 
 import org.bitcoinj.core.Context;
 import org.bitcoinj.core.NetworkParameters;
@@ -181,7 +181,7 @@ public class UTXOPartialMerkleTreeMessage extends PartialMerkleTree {
      * having siblings, so no need to hash such node twice as the doc says.
      * */
     public static UTXOPartialMerkleTreeMessage buildFromShards(LevelDBShardedBlockStore store,
-            Set<UTXOShard> shards, Sha256Hash queryDate) throws BlockStoreException {
+            Collection<UTXOShard> shards, Sha256Hash queryDate) throws BlockStoreException {
         /**
          * Algo:
          * 1- From the shards, get their keys, hashes and index in the tree

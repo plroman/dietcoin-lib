@@ -17,14 +17,19 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.base.Objects;
-import org.bitcoinj.script.*;
-import org.bitcoinj.wallet.*;
+import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 
-import javax.annotation.*;
-import java.io.*;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Objects;
 
-import static com.google.common.base.Preconditions.*;
+import javax.annotation.Nullable;
+
+import org.bitcoinj.script.Script;
+import org.bitcoinj.wallet.KeyBag;
+import org.bitcoinj.wallet.RedeemData;
 
 /**
  * <p>This message is a reference or pointer to an output of a different transaction.</p>
@@ -66,6 +71,7 @@ public class TransactionOutPoint extends ChildMessage implements Comparable<Tran
         length = MESSAGE_LENGTH;
     }
 
+    /** Deserializing from database */
     public TransactionOutPoint(NetworkParameters params, InputStream in) throws IOException {
         super(params);
         hash = Sha256Hash.fromStream(in);
@@ -218,7 +224,7 @@ public class TransactionOutPoint extends ChildMessage implements Comparable<Tran
 
     @Override
     public int hashCode() {
-        return Objects.hashCode(getIndex(), getHash());
+        return Objects.hash(getHash(), getIndex());
     }
 
     public void serializeToStream(OutputStream out) throws IOException {

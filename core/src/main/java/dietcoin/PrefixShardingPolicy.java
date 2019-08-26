@@ -1,6 +1,5 @@
 package dietcoin;
 
-import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -11,12 +10,10 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
 
-import org.bitcoinj.core.Block;
 import org.bitcoinj.core.Sha256Hash;
 import org.bitcoinj.core.StoredUndoableBlock;
 import org.bitcoinj.core.Transaction;
 import org.bitcoinj.core.TransactionInput;
-import org.bitcoinj.core.TransactionOutPoint;
 import org.bitcoinj.core.UTXO;
 import org.bitcoinj.core.Utils;
 import org.bitcoinj.store.BlockStoreException;
@@ -35,22 +32,6 @@ public class PrefixShardingPolicy {
     private static byte[] keyMask;
 
     /**
-     * Apply the sharding policy to the transaction input to get its shard key
-     * Helper for getKeyFor(Sha256Hash).
-     */
-    public static UTXOShardKey getKeyFor(TransactionOutPoint outpoint) {
-        return getKeyFor(outpoint.getHash());
-    }
-
-    /**
-     * Apply the sharding policy to the transaction to get its shard key.
-     * Helper for getKeyFor(Sha256Hash).
-     */
-    public static UTXOShardKey getKeyFor(Transaction tx) {
-        return getKeyFor(tx.getHash());
-    }
-
-    /**
      * Apply the sharding policy to the first keyLength bytes of the given hash
      * @param hash A transaction hash
      * @return The shard key this transaction hash belongs to
@@ -58,23 +39,10 @@ public class PrefixShardingPolicy {
     public static UTXOShardKey getKeyFor(Sha256Hash hash) {
         byte[] hashBytes = hash.getBytes();
         byte[] result = new byte[Sha256Hash.LENGTH];
-
         for (int i = 0; i < result.length && i < keyMask.length; i++) {
             result[i] = (byte) (hashBytes[i] & keyMask[i]);
         }
         return UTXOShardKey.wrap(result);
-    }
-
-    /**
-     * Apply the sharding policy to all the transactions of a block.
-     * @param block A block containing transactions.
-     * @return Set of shard keys needed to verify a block, null if given a header.
-     */
-    public static Set<UTXOShardKey> getAllKeysFor(Block block) {
-        if (block == null) {
-            return null;
-        }
-        return getAllKeysFor(block.getTransactions());
     }
 
     /**
@@ -119,8 +87,8 @@ public class PrefixShardingPolicy {
         for (Transaction tx : transactions) {
             for (TransactionInput input : tx.getInputs()) {
                 if (!input.isCoinBase()) {
-                    // Coinbases have one input, stating it's a coinbase
-                    keys.add(PrefixShardingPolicy.getKeyFor(input.getOutpoint()));
+                    // Coinbases have one input that must be ignored, it only states it's a coinbase
+                    keys.add(PrefixShardingPolicy.getKeyFor(input.getOutpoint().getHash()));
                 }
             }
             // For the output(s)
