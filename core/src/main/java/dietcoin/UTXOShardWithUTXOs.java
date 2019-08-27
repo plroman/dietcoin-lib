@@ -1,5 +1,6 @@
 package dietcoin;
 
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
 
@@ -14,6 +15,9 @@ public class UTXOShardWithUTXOs {
     public UTXOShardWithUTXOs(UTXOShard shard, List<UTXO> utxos) {
         this.shard = shard;
         this.utxos = utxos;
+        if (utxos == null) {
+            this.utxos = new LinkedList<UTXO>();
+        }
     }
 
     @Override
