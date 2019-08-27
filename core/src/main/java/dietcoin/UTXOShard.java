@@ -4,9 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.HashMap;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.TreeSet;
 
@@ -20,7 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class UTXOShard extends Message {
-    public static final int LENGTH_REQUEST = 32 + 32; // Only key and creationBlockHash, utxos is empty
+    public static final int LENGTH_REQUEST = 32 + 32; // Only key and creationBlockHash
 
     private static final Logger log = LoggerFactory.getLogger(UTXOShard.class);
 
@@ -30,14 +28,11 @@ public class UTXOShard extends Message {
     private TreeSet<TransactionOutPoint> outpoints;
     private Sha256Hash hash;
 
-    private Map<TransactionOutPoint, byte[]> serializedOutpoints;
-    private boolean hashToDate;
-
+    // TODO DTC: only recompute the hash when needed
 
     /** Used to create a shard query when sending/receiving it. */
     public UTXOShard(UTXOShardKey key, Sha256Hash creationBlockHash) {
         this(key, creationBlockHash, -1, new TreeSet<TransactionOutPoint>());
-        this.hashToDate = true;
     }
 
     @Override
@@ -45,7 +40,10 @@ public class UTXOShard extends Message {
         stream.write(Utils.reverseBytes(getKey().getBytes()));
         stream.write(getCreationBlockHash().getReversedBytes());
         Utils.uint32ToByteStreamLE(getCreationBlockHeight(), stream);
-        // outpoints are sent separately
+        Utils.uint32ToByteStreamLE(outpoints.size(), stream);
+        for (TransactionOutPoint outpoint : outpoints) {
+            outpoint.bitcoinSerialize(stream);
+        }
     }
 
     /** Used when receiving a shard, works in pair with parse(). */
@@ -63,16 +61,23 @@ public class UTXOShard extends Message {
         // - 32B key of shard
         // - 32B block creation hash of shard
         // - 4B block creation height of shard
+        // - 4B number of outpoints
+        //     - 32B hash outpoint #1
+        //     - 4B  index outpoint #1
+        //     ...
         int initialCursor = cursor;
         key = UTXOShardKey.wrap(Utils.reverseBytes(readBytes(Sha256Hash.LENGTH)));
         creationBlockHash = readHash();
         creationBlockHeight = (int) readUint32();
-        length = cursor - initialCursor;
-
+        int nbOutpoints = (int) readUint32();
         outpoints = new TreeSet<TransactionOutPoint>();
-        serializedOutpoints = new HashMap<TransactionOutPoint, byte[]>();
-        hash = null;
-        hashToDate = false;
+        for (int i = 0; i < nbOutpoints; i ++) {
+            TransactionOutPoint outpoint = new TransactionOutPoint(Context.get().getParams(), payload, cursor);
+            outpoints.add(outpoint);
+            cursor += outpoint.getMessageSize();
+        }
+        length = cursor - initialCursor;
+        hash = computeHash();
     }
 
     /** Used to create an empty shard to fill later. */
@@ -89,9 +94,7 @@ public class UTXOShard extends Message {
         for (TransactionOutPoint outpoint : dolly.outpoints) {
             this.outpoints.add(new TransactionOutPoint(Context.get().getParams(), outpoint.getIndex(), outpoint.getHash()));
         }
-        this.serializedOutpoints = dolly.serializedOutpoints;
         this.hash = dolly.hash;
-        this.hashToDate = dolly.hashToDate;
     }
 
     private UTXOShard(UTXOShardKey key, Sha256Hash creationBlockHash, int creationBlockHeight, TreeSet<TransactionOutPoint> outpoints) {
@@ -99,16 +102,11 @@ public class UTXOShard extends Message {
         this.creationBlockHash = creationBlockHash;
         this.creationBlockHeight = creationBlockHeight;
         this.outpoints = outpoints;
-        this.serializedOutpoints = new HashMap<TransactionOutPoint, byte[]>();
-        this.hash = null;
-        this.hashToDate = false;
+        this.hash = computeHash();
     }
 
     /** Used for database serializing, works in pair with serializeToStream(). */
     public UTXOShard(NetworkParameters params, InputStream in) throws IOException {
-        this.serializedOutpoints = new HashMap<TransactionOutPoint, byte[]>();
-        this.hashToDate = true;
-
         this.hash = Sha256Hash.fromStream(in);
         this.key = UTXOShardKey.fromStream(in);
         this.creationBlockHash = Sha256Hash.fromStream(in);
@@ -133,15 +131,7 @@ public class UTXOShard extends Message {
 
         Utils.uint32ToByteStreamLE(outpoints.size(), out);
         for (TransactionOutPoint outpoint : outpoints) {
-            byte[] bytes = serializedOutpoints.get(outpoint);
-            if (bytes == null) {
-                // Store in memory the serialization to avoid having to recompute it
-                ByteArrayOutputStream localOut = new ByteArrayOutputStream();
-                outpoint.serializeToStream(localOut);
-                bytes = localOut.toByteArray();
-                serializedOutpoints.put(outpoint, bytes);
-            }
-            out.write(bytes);
+            outpoint.serializeToStream(out);
         }
     }
 
@@ -152,10 +142,7 @@ public class UTXOShard extends Message {
 
     /** Computes the shard hash only when needed. */
     private void updateHash() {
-        if (!hashToDate) {
-            hash = computeHash();
-            hashToDate = true;
-        }
+        hash = computeHash();
     }
 
     /**
@@ -240,20 +227,10 @@ public class UTXOShard extends Message {
     }
 
     public boolean addOutPoint(Sha256Hash hash, long index) {
-        boolean newItem = outpoints.add(new TransactionOutPoint(Context.get().getParams(), index, hash));
-        if (newItem) {
-            hashToDate = false;
-        }
-        return newItem;
+        return outpoints.add(new TransactionOutPoint(Context.get().getParams(), index, hash));
     }
 
     public boolean removeOutPoint(Sha256Hash hash, long index) {
-        TransactionOutPoint outpoint = new TransactionOutPoint(Context.get().getParams(), index, hash);
-        boolean wasPresent = outpoints.remove(outpoint);
-        if (wasPresent) {
-            hashToDate = false;
-            serializedOutpoints.remove(outpoint);
-        }
-        return wasPresent;
+        return outpoints.remove(new TransactionOutPoint(Context.get().getParams(), index, hash));
     }
 }
